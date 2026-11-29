@@ -2572,63 +2572,190 @@ async function initAndSeedWave4() {
   }
 }
 
+const ALLOWED_NOTICE_ROLES = new Set([
+  'executive',
+  'lecturer',
+  'hod_admin',
+  'hodadmin',
+  'hod',
+]);
+
+async function ensureWave4NoticeTables() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.eleesa_notices (
+      id SERIAL PRIMARY KEY,
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      category TEXT NOT NULL DEFAULT 'General',
+      author_name TEXT NOT NULL DEFAULT 'ELEESA Secretariat',
+      author_role TEXT NOT NULL DEFAULT 'executive',
+      event_date TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+  `);
+
+  await pool.query(`
+    ALTER TABLE public.eleesa_notices
+      ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'General',
+      ADD COLUMN IF NOT EXISTS author_name TEXT NOT NULL DEFAULT 'ELEESA Secretariat',
+      ADD COLUMN IF NOT EXISTS author_role TEXT NOT NULL DEFAULT 'executive',
+      ADD COLUMN IF NOT EXISTS event_date TEXT;
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS public.eleesa_notice_rsvps (
+      id SERIAL PRIMARY KEY,
+      notice_id INTEGER NOT NULL REFERENCES public.eleesa_notices(id) ON DELETE CASCADE,
+      user_email TEXT NOT NULL,
+      full_name TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      UNIQUE (notice_id, user_email)
+    );
+  `);
+}
+
+// 1. Fetch all notices with live RSVP counts and attendee email arrays
 app.get('/api/wave4/notices', async (req, res) => {
-  await ensureWave4Ready();
   try {
-    const result = await pool.query('SELECT * FROM public.eleesa_notices ORDER BY notice_id DESC');
-    res.json({ notices: result.rows });
+    await ensureWave4NoticeTables();
+    const { rows } = await pool.query(`
+      SELECT
+        n.id,
+        n.title,
+        n.content,
+        COALESCE(n.category, 'General') AS category,
+        COALESCE(n.author_name, 'ELEESA Secretariat') AS author_name,
+        COALESCE(n.author_role, 'executive') AS author_role,
+        n.event_date,
+        n.created_at,
+        COUNT(r.id)::int AS rsvp_count,
+        COALESCE(
+          ARRAY_AGG(LOWER(r.user_email)) FILTER (WHERE r.user_email IS NOT NULL),
+          '{}'
+        ) AS rsvp_emails
+      FROM public.eleesa_notices n
+      LEFT JOIN public.eleesa_notice_rsvps r ON r.notice_id = n.id
+      GROUP BY n.id
+      ORDER BY n.created_at DESC, n.id DESC;
+    `);
+
+    return res.status(200).json({ ok: true, notices: rows });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    console.error('GET /api/wave4/notices error:', err);
+    return res.status(500).json({ ok: false, message: 'Failed to load notices.' });
   }
 });
 
+// 2. Role-gated notice creation (Executive, Lecturer, HoD only)
 app.post('/api/wave4/notices', async (req, res) => {
-  await ensureWave4Ready();
-  const { title, category, event_date, venue, body, posted_by, poster_role } = req.body || {};
-  if (!title || !body || !posted_by) {
-    return res.status(400).json({ message: 'title, body, and posted_by are required.' });
-  }
   try {
-    const result = await pool.query(
-      `INSERT INTO public.eleesa_notices (title, category, event_date, venue, body, posted_by, poster_role, rsvp_count)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,1) RETURNING *`,
-      [
-        title.trim(),
-        String(category || 'Department Notice').trim(),
-        String(event_date || '').trim(),
-        String(venue || 'UMaT Engineering Block').trim(),
-        body.trim(),
-        posted_by.trim(),
-        String(poster_role || 'executive').trim()
-      ]
+    await ensureWave4NoticeTables();
+
+    const title = (req.body.title || '').toString().trim();
+    const content = (req.body.content || req.body.body || '').toString().trim();
+    const category = (req.body.category || 'General').toString().trim();
+    const authorName = (req.body.author_name || req.body.posted_by || 'ELEESA Secretariat')
+      .toString()
+      .trim();
+    const authorRole = (req.body.author_role || '').toString().trim().toLowerCase();
+    const eventDate = req.body.event_date ? req.body.event_date.toString().trim() : null;
+
+    if (!ALLOWED_NOTICE_ROLES.has(authorRole)) {
+      return res.status(403).json({
+        ok: false,
+        message: 'Only Executives, Lecturers, and the HoD can publish notices.',
+      });
+    }
+
+    if (title.length < 4 || content.length < 10) {
+      return res.status(400).json({
+        ok: false,
+        message: 'Notice title and details are required.',
+      });
+    }
+
+    const { rows } = await pool.query(
+      `
+      INSERT INTO public.eleesa_notices
+        (title, content, category, author_name, author_role, event_date)
+      VALUES ($1, $2, $3, $4, $5, $6)
+      RETURNING id, title, content, category, author_name, author_role, event_date, created_at;
+      `,
+      [title, content, category, authorName, authorRole, eventDate || null]
     );
-    res.status(201).json({ notice: result.rows[0] });
+
+    const created = {
+      ...rows[0],
+      rsvp_count: 0,
+      rsvp_emails: [],
+    };
+
+    return res.status(201).json({ ok: true, notice: created });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    console.error('POST /api/wave4/notices error:', err);
+    return res.status(500).json({ ok: false, message: 'Failed to publish notice.' });
   }
 });
 
+// 3. Toggle RSVP attendance for a notice
 app.post('/api/wave4/notices/:id/rsvp', async (req, res) => {
-  await ensureWave4Ready();
-  const id = parseInt(req.params.id, 10);
   try {
-    const result = await pool.query(
-      'UPDATE public.eleesa_notices SET rsvp_count = rsvp_count + 1 WHERE notice_id = $1 RETURNING *',
-      [id]
-    );
-    res.json({ notice: result.rows[0] || null });
-  } catch (err) {
-    res.status(500).json({ message: err.message });
-  }
-});
+    await ensureWave4NoticeTables();
 
-app.get('/api/wave4/store', async (req, res) => {
-  await ensureWave4Ready();
-  try {
-    const result = await pool.query('SELECT * FROM public.eleesa_store_items ORDER BY item_id DESC');
-    res.json({ items: result.rows });
+    const noticeId = parseInt(req.params.id, 10);
+    const email = (req.body.email || req.body.user_email || '')
+      .toString()
+      .trim()
+      .toLowerCase();
+    const fullName = (req.body.full_name || '').toString().trim();
+
+    if (!Number.isInteger(noticeId) || noticeId <= 0) {
+      return res.status(400).json({ ok: false, message: 'Invalid notice ID.' });
+    }
+    if (!email) {
+      return res.status(400).json({ ok: false, message: 'User email is required to RSVP.' });
+    }
+
+    const existing = await pool.query(
+      `SELECT id FROM public.eleesa_notice_rsvps WHERE notice_id = $1 AND LOWER(user_email) = $2 LIMIT 1;`,
+      [noticeId, email]
+    );
+
+    let isAttending = false;
+    if (existing.rows.length > 0) {
+      await pool.query(
+        `DELETE FROM public.eleesa_notice_rsvps WHERE notice_id = $1 AND LOWER(user_email) = $2;`,
+        [noticeId, email]
+      );
+      isAttending = false;
+    } else {
+      await pool.query(
+        `
+        INSERT INTO public.eleesa_notice_rsvps (notice_id, user_email, full_name)
+        VALUES ($1, $2, $3)
+        ON CONFLICT (notice_id, user_email) DO NOTHING;
+        `,
+        [noticeId, email, fullName]
+      );
+      isAttending = true;
+    }
+
+    const countRes = await pool.query(
+      `SELECT COUNT(*)::int AS count FROM public.eleesa_notice_rsvps WHERE notice_id = $1;`,
+      [noticeId]
+    );
+    const rsvpCount = countRes.rows[0]?.count ?? 0;
+
+    return res.status(200).json({
+      ok: true,
+      notice_id: noticeId,
+      is_attending: isAttending,
+      rsvped: isAttending,
+      rsvp_count: rsvpCount,
+    });
   } catch (err) {
-    res.status(500).json({ message: err.message });
+    console.error('POST /api/wave4/notices/:id/rsvp error:', err);
+    return res.status(500).json({ ok: false, message: 'Could not update RSVP.' });
   }
 });
 
