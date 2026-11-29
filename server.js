@@ -133,6 +133,160 @@ app.get('/api/health', async (req, res) => {
 // ==========================================
 
 // POST /api/auth/signup
+async function sendRoleEnrollmentEmail({ fullName, email, dbRole, generatedId, level }) {
+  if (!process.env.BREVO_API_KEY || !process.env.SENDER_EMAIL) {
+    console.warn('Enrollment email skipped: BREVO_API_KEY or SENDER_EMAIL not set.');
+    return false;
+  }
+
+  const roleConfigs = {
+    student: {
+      badge: '⚡ STUDENT GRID CLEARANCE',
+      roleLabel: 'Undergraduate Engineering Student',
+      accent: '#00e5ff',
+      subject: '⚡ Welcome to ELEESA Hub — Student Grid Enrollment Confirmed',
+      intro: `You are now officially enrolled on the <strong>ELEESA Digital Grid</strong> as an <strong>Undergraduate Student</strong>${level ? ` (Level ${escapeHtml(level)})` : ''}.`,
+      highlights: [
+        'Access your Level 100–400 lecture schedules, examination timetables, and course syllabi.',
+        'Download approved past questions, lab manuals, and lecture handouts in the Resource Library.',
+        'Book power, electronics, and machines laboratory benches and apply for industrial attachment slots.',
+        'Connect with classmates, executives, and alumni or trade engineering gear on the ELEESA Store.',
+      ],
+      nextStep: 'Sign in to ELEESA Hub and complete your encrypted Student Vault profile (Index Number & Level) to unlock personalized timetable feeds.',
+    },
+    executive: {
+      badge: '⚡ ELEESA EXECUTIVE COMMAND',
+      roleLabel: 'ELEESA Student Executive Officer',
+      accent: '#ffb703',
+      subject: '⚡ ELEESA Executive Grid Enrollment Confirmed',
+      intro: `Congratulations! You have been enrolled on the <strong>ELEESA Digital Grid</strong> with <strong>ELEESA Executive</strong> leadership privileges.`,
+      highlights: [
+        'Publish official department notices, IEEE/GhIE technical seminars, and hackathon announcements.',
+        'Monitor event RSVPs and broadcast updates directly to all students across Android, iOS, and Web.',
+        'Coordinate student welfare, academic hubs, and peer-to-peer marketplace listings.',
+        'Full access to all undergraduate academic timetables, resources, and laboratory booking tools.',
+      ],
+      nextStep: 'Sign in to ELEESA Hub to complete your executive profile and start publishing live notices to the department.',
+    },
+    lecturer: {
+      badge: '⚡ FACULTY BUSBAR ACCESS',
+      roleLabel: 'Departmental Lecturer & Faculty Member',
+      accent: '#38bdf8',
+      subject: '⚡ ELEESA Faculty Busbar — Lecturer Enrollment Confirmed',
+      intro: `Welcome, <strong>${escapeHtml(fullName)}</strong>. Your faculty account is now active on the <strong>ELEESA Digital Grid</strong> with <strong>Lecturer</strong> clearance.`,
+      highlights: [
+        'Inspect the 4-Level Student Registry (Levels 100–400) and view student specializations.',
+        'Publish and update course outlines, credit hours, lecture slots, and examination timetables.',
+        'Review and approve student resource uploads and laboratory equipment bench bookings.',
+        'Maintain your faculty consultation hours, office location, and research interests in the Staff Directory.',
+      ],
+      nextStep: 'Sign in to your Lecturer Busbar to verify your Staff ID, office hours, and assigned courses.',
+    },
+    hod_admin: {
+      badge: '⚡ HoD MAIN GRID CONTROL ROOM',
+      roleLabel: 'Head of Department (EEE Administrator)',
+      accent: '#10b981',
+      subject: '⚡ ELEESA HoD Control Room — Administrative Enrollment Confirmed',
+      intro: `Welcome, <strong>${escapeHtml(fullName)}</strong>. You have been enrolled with full administrative authority in the <strong>ELEESA HoD Control Room</strong>.`,
+      highlights: [
+        'Manage the official Department of Electrical & Electronic Engineering profile, vision, mission, and HoD message.',
+        'Publish department-wide academic calendar milestones, examination dates, and urgent notices.',
+        'Oversee the complete 4-Level Student Database and Faculty/Staff Registry.',
+        'Supervise laboratory equipment inventory, student project approvals, and help desk tickets.',
+      ],
+      nextStep: 'Sign in to the HoD Control Room to review departmental telemetry and faculty listings.',
+    },
+  };
+
+  const cfg = roleConfigs[dbRole] || roleConfigs.student;
+  const safeName = escapeHtml(fullName);
+  const safeId = escapeHtml(generatedId);
+  const listItemsHtml = cfg.highlights
+    .map((item) => `<li style="margin-bottom:8px;color:#cbd5e1;font-size:13.5px;line-height:1.5;">${item}</li>`)
+    .join('');
+
+  const htmlTemplate = `
+    <!DOCTYPE html>
+    <html>
+    <body style="margin:0;padding:0;background-color:#070d19;font-family:'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#e2e8f0;">
+      <table width="100%" cellpadding="0" cellspacing="0" style="padding:32px 16px;">
+        <tr>
+          <td align="center">
+            <table width="100%" style="max-width:540px;background-color:#0f172a;border:1px solid #1e293b;border-radius:16px;overflow:hidden;">
+              <tr>
+                <td style="background:linear-gradient(135deg,#0b132b 0%,#1e3a8a 100%);padding:28px 24px;text-align:center;border-bottom:2px solid ${cfg.accent};">
+                  <div style="display:inline-block;padding:6px 14px;border-radius:999px;background-color:rgba(0,229,255,0.12);border:1px solid ${cfg.accent};color:${cfg.accent};font-size:11px;font-weight:700;letter-spacing:1.4px;text-transform:uppercase;">
+                    ${cfg.badge}
+                  </div>
+                  <h1 style="margin:14px 0 4px;font-size:22px;color:#ffffff;">Welcome to ELEESA Hub</h1>
+                  <p style="margin:0;font-size:13px;color:#cbd5e1;">Department of Electrical &amp; Electronic Engineering</p>
+                </td>
+              </tr>
+              <tr>
+                <td style="padding:28px 24px;">
+                  <p style="margin:0 0 14px;font-size:15px;color:#f8fafc;">Hello <strong>${safeName}</strong>,</p>
+                  <p style="margin:0 0 18px;font-size:14px;line-height:1.6;color:#94a3b8;">
+                    ${cfg.intro}
+                  </p>
+                  <div style="background-color:#070d19;border:1px solid #1e293b;border-left:3px solid ${cfg.accent};border-radius:10px;padding:14px 16px;margin-bottom:20px;">
+                    <div style="font-size:11px;text-transform:uppercase;letter-spacing:1px;color:#64748b;">Assigned Role &amp; Grid ID</div>
+                    <div style="font-size:15px;font-weight:700;color:#f8fafc;margin-top:4px;">${cfg.roleLabel} &bull; <span style="color:${cfg.accent};">${safeId}</span></div>
+                  </div>
+                  <p style="margin:0 0 10px;font-size:13px;font-weight:700;text-transform:uppercase;letter-spacing:0.8px;color:${cfg.accent};">
+                    What You Can Do on ELEESA_app:
+                  </p>
+                  <ul style="margin:0 0 20px;padding-left:20px;">
+                    ${listItemsHtml}
+                  </ul>
+                  <p style="margin:0;font-size:13px;line-height:1.6;color:#94a3b8;">
+                    <strong style="color:#e2e8f0;">Next Step:</strong> ${cfg.nextStep}
+                  </p>
+                </td>
+              </tr>
+              <tr>
+                <td style="background-color:#090f1d;padding:16px 24px;text-align:center;border-top:1px solid #1e293b;font-size:11px;color:#64748b;">
+                  ELEESA Digital Grid &bull; Automated Enrollment Dispatch
+                </td>
+              </tr>
+            </table>
+          </td>
+        </tr>
+      </table>
+    </body>
+    </html>
+  `;
+
+  const textContent =
+    `Hello ${fullName},\n\n` +
+    `You have successfully enrolled on ELEESA_app as: ${cfg.roleLabel} (${generatedId}).\n\n` +
+    `Your Portal Access:\n- ${cfg.highlights.join('\n- ')}\n\n` +
+    `Next Step: ${cfg.nextStep}`;
+
+  const emailRes = await fetch('https://api.brevo.com/v3/smtp/email', {
+    method: 'POST',
+    headers: {
+      accept: 'application/json',
+      'api-key': process.env.BREVO_API_KEY,
+      'content-type': 'application/json',
+    },
+    body: JSON.stringify({
+      sender: { name: 'ELEESA Portal', email: process.env.SENDER_EMAIL },
+      to: [{ email, name: fullName }],
+      subject: cfg.subject,
+      htmlContent: htmlTemplate,
+      textContent,
+    }),
+  });
+
+  if (!emailRes.ok) {
+    const errData = await emailRes.json().catch(() => ({}));
+    throw new Error(errData.message || 'Brevo failed to send enrollment email.');
+  }
+
+  return true;
+}
+
+// POST /api/auth/signup
 app.post('/api/auth/signup', async (req, res) => {
   const { full_name, email, password, role = 'student', index_or_staff_id, level } = req.body;
 
@@ -156,6 +310,7 @@ app.post('/api/auth/signup', async (req, res) => {
   }
 
   const cleanEmail = String(email).trim().toLowerCase();
+  const cleanName = full_name.trim();
   const prefix = dbRole === 'student' || dbRole === 'executive' ? 'STU' : 'STF';
   const generatedId =
     index_or_staff_id?.trim() ||
@@ -175,13 +330,30 @@ app.post('/api/auth/signup', async (req, res) => {
       `INSERT INTO public.users (index_or_staff_id, full_name, email, password_hash, role, level)
        VALUES ($1, $2, $3, $4, $5, $6)
        RETURNING user_id, index_or_staff_id, full_name, email, role, level`,
-      [generatedId, full_name.trim(), cleanEmail, passwordHash, dbRole, validLevel]
+      [generatedId, cleanName, cleanEmail, passwordHash, dbRole, validLevel]
     );
 
     const newUser = result.rows[0];
     const token = createAuthToken(newUser);
+
+    let emailSent = false;
+    try {
+      emailSent = await sendRoleEnrollmentEmail({
+        fullName: cleanName,
+        email: cleanEmail,
+        dbRole,
+        generatedId,
+        level: validLevel,
+      });
+    } catch (mailErr) {
+      console.error('Enrollment email warning:', mailErr.message);
+    }
+
     res.status(201).json({
-      message: 'Account created successfully.',
+      message: emailSent
+        ? 'Account created! A role-based welcome email has been sent to your inbox.'
+        : 'Account created successfully.',
+      email_sent: emailSent,
       user: formatUserResponse(newUser, token),
     });
   } catch (err) {
