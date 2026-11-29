@@ -3,7 +3,7 @@ const cors = require('cors');
 const crypto = require('crypto');
 const { Pool } = require('pg');
 const nodemailer = require('nodemailer');
-
+const seedDiagnostics = { timetableError: null, calendarError: null };
 const mailTransporter =
   process.env.EMAIL_USER && process.env.EMAIL_PASS
     ? nodemailer.createTransport({
@@ -1908,7 +1908,7 @@ app.get('/api/academic/timetable', async (req, res) => {
     res.json({
       timetables: ttRes.rows,
       calendar: calRes.rows,
-      seedDiagnostics,
+  
     });
   } catch (err) {
     res.status(500).json({ message: err.message });
