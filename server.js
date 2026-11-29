@@ -1560,6 +1560,128 @@ async function ensureTimetableAndCalendarSeeded() {
 
   return diagnostics;
 }
+app.put('/api/academic/department', async (req, res) => {
+  try {
+    const requesterEmail = (req.body.email || '').toString().trim().toLowerCase();
+    const requesterRole = (req.body.role || '').toString().trim().toLowerCase();
+
+    let isHod = requesterRole === 'hod_admin' || requesterRole === 'hodadmin' || requesterRole === 'hod';
+
+    if (!isHod && requesterEmail) {
+      const userCheck = await pool.query(
+        'SELECT role FROM public.users WHERE LOWER(email) = $1 LIMIT 1',
+        [requesterEmail]
+      );
+      const dbRole = (userCheck.rows[0]?.role || '').toString().toLowerCase();
+      isHod = dbRole === 'hod_admin' || dbRole === 'hodadmin' || dbRole === 'hod';
+    }
+
+    if (!isHod) {
+      return res.status(403).json({
+        ok: false,
+        message: 'Only the Head of Department (HoD) can update department information.',
+      });
+    }
+
+    const {
+      department_name = 'Department of Electrical & Electronic Engineering',
+      institution = 'University of Mines and Technology (UMaT)',
+      association_name = 'Electrical and Electronic Engineering Students’ Association (ELEESA)',
+      history = '',
+      vision = '',
+      mission = '',
+      hod_message = '',
+      president_message = '',
+      location = '',
+      location_description = '',
+      office_hours = '',
+      contact_email = '',
+      contact_phone = '',
+    } = req.body;
+
+    const existing = await pool.query(
+      'SELECT id FROM public.department_info ORDER BY id ASC NULLS LAST LIMIT 1'
+    );
+
+    let savedRow;
+    if (existing.rows.length > 0) {
+      const targetId = existing.rows[0].id;
+      const { rows } = await pool.query(
+        `
+        UPDATE public.department_info
+        SET
+          department_name = $1,
+          institution = $2,
+          association_name = $3,
+          history = $4,
+          vision = $5,
+          mission = $6,
+          hod_message = $7,
+          president_message = $8,
+          location = $9,
+          location_description = $10,
+          office_hours = $11,
+          contact_email = $12,
+          contact_phone = $13,
+          updated_at = NOW()
+        WHERE id = $14
+        RETURNING *;
+        `,
+        [
+          department_name.trim(),
+          institution.trim(),
+          association_name.trim(),
+          history.trim(),
+          vision.trim(),
+          mission.trim(),
+          hod_message.trim(),
+          president_message.trim(),
+          location.trim(),
+          location_description.trim(),
+          office_hours.trim(),
+          contact_email.trim(),
+          contact_phone.trim(),
+          targetId,
+        ]
+      );
+      savedRow = rows[0];
+    } else {
+      const { rows } = await pool.query(
+        `
+        INSERT INTO public.department_info (
+          id, department_name, institution, association_name,
+          history, vision, mission, hod_message, president_message,
+          location, location_description, office_hours,
+          contact_email, contact_phone, updated_at
+        )
+        VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, NOW())
+        RETURNING *;
+        `,
+        [
+          department_name.trim(),
+          institution.trim(),
+          association_name.trim(),
+          history.trim(),
+          vision.trim(),
+          mission.trim(),
+          hod_message.trim(),
+          president_message.trim(),
+          location.trim(),
+          location_description.trim(),
+          office_hours.trim(),
+          contact_email.trim(),
+          contact_phone.trim(),
+        ]
+      );
+      savedRow = rows[0];
+    }
+
+    return res.status(200).json({ ok: true, department: savedRow });
+  } catch (err) {
+    console.error('PUT /api/academic/department error:', err);
+    return res.status(500).json({ ok: false, message: 'Failed to update department info.' });
+  }
+});
 
 app.get('/api/academic/overview', async (req, res) => {
   try {
