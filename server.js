@@ -117,7 +117,8 @@ function formatUserResponse(dbUser, token) {
 
 // 3. Global Middleware
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '25mb' }));
+app.use(express.urlencoded({ extended: true, limit: '25mb' }));
 
 app.get('/api/health', async (req, res) => {
   try {
@@ -132,7 +133,6 @@ app.get('/api/health', async (req, res) => {
 // AUTHENTICATION ENDPOINTS
 // ==========================================
 
-// POST /api/auth/signup
 async function sendRoleEnrollmentEmail({ fullName, email, dbRole, generatedId, level }) {
   if (!process.env.BREVO_API_KEY || !process.env.SENDER_EMAIL) {
     console.warn('Enrollment email skipped: BREVO_API_KEY or SENDER_EMAIL not set.');
@@ -493,7 +493,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
       const emailRes = await fetch('https://api.brevo.com/v3/smtp/email', {
         method: 'POST',
         headers: {
-          'accept': 'application/json',
+          accept: 'application/json',
           'api-key': process.env.BREVO_API_KEY,
           'content-type': 'application/json',
         },
@@ -523,6 +523,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
     res.status(500).json({ message: err.message });
   }
 });
+
 // POST /api/auth/reset-password
 app.post('/api/auth/reset-password', async (req, res) => {
   const { email, reset_code, new_password } = req.body;
@@ -578,7 +579,6 @@ function authenticateUser(req, res, next) {
 
   const token = authHeader.split(' ')[1];
 
-  // Keep demo tokens working alongside real signed tokens
   const demoUsers = {
     'student-token': { user_id: 3, full_name: 'Level 300 Student', role: 'student', level: 300 },
     'executive-token': { user_id: 3, full_name: 'Maxwell Amoah (ELEESA Exec)', role: 'executive', level: 300 },
@@ -850,9 +850,11 @@ async function ensureEleesaGridSchema() {
     `);
     console.log('ELEESA 4-level & encrypted staff tables verified.');
   } catch (err) {
-    console.error('Schema initialization error:', err.message); throw err;
+    console.error('Schema initialization error:', err.message);
+    throw err;
   }
 }
+
 let _gridSchemaPromise = null;
 function getGridSchemaReady() {
   if (!_gridSchemaPromise) {
@@ -903,9 +905,10 @@ app.get('/api/profile', async (req, res) => {
     let profile = null;
 
     if (user.role === 'student' || user.role === 'executive') {
-      const levelsToCheck = user.level && LEVEL_TABLES[user.level]
-        ? [user.level, ...Object.keys(LEVEL_TABLES).filter((l) => l !== user.level)]
-        : Object.keys(LEVEL_TABLES);
+      const levelsToCheck =
+        user.level && LEVEL_TABLES[user.level]
+          ? [user.level, ...Object.keys(LEVEL_TABLES).filter((l) => l !== user.level)]
+          : Object.keys(LEVEL_TABLES);
 
       for (const lvl of levelsToCheck) {
         const tbl = LEVEL_TABLES[lvl];
@@ -1092,7 +1095,9 @@ app.post('/api/profile/save', async (req, res) => {
           cleanEmail,
           role,
           cleanId,
-          String(academic_title || (role === 'hod_admin' ? 'Head of Department (EEE)' : 'Lecturer')).trim(),
+          String(
+            academic_title || (role === 'hod_admin' ? 'Head of Department (EEE)' : 'Lecturer')
+          ).trim(),
           String(specialization || 'Electrical & Electronic Engineering').trim(),
           String(office_hours || 'Mon - Fri, 9:00 AM - 4:00 PM').trim(),
           String(gender || '').trim(),
@@ -1295,7 +1300,7 @@ app.get('/api/public/visitor-hub', async (req, res) => {
   }
 });
 
-// 5. Start Server & Verify Database Connection
+// ==================== WAVE 2: ACADEMIC HUB ====================
 let _wave2ReadyPromise = null;
 function ensureWave2Ready() {
   if (!_wave2ReadyPromise) {
@@ -1307,174 +1312,175 @@ function ensureWave2Ready() {
   }
   return _wave2ReadyPromise;
 }
+
 async function ensureWave2AcademicSchema() {
-try {
-await pool.query(`
-  CREATE TABLE IF NOT EXISTS public.department_info (
-    id INTEGER PRIMARY KEY DEFAULT 1,
-    department_name VARCHAR(200) NOT NULL,
-    institution VARCHAR(200) NOT NULL,
-    location VARCHAR(250) NOT NULL,
-    office_hours VARCHAR(150) NOT NULL,
-    contact_email VARCHAR(150),
-    contact_phone VARCHAR(80),
-    history TEXT NOT NULL,
-    vision TEXT NOT NULL,
-    mission TEXT NOT NULL,
-    hod_message TEXT NOT NULL,
-    updated_at TIMESTAMPTZ DEFAULT NOW()
-  )
-`);
+  try {
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS public.department_info (
+        id INTEGER PRIMARY KEY DEFAULT 1,
+        department_name VARCHAR(200) NOT NULL,
+        institution VARCHAR(200) NOT NULL,
+        location VARCHAR(250) NOT NULL,
+        office_hours VARCHAR(150) NOT NULL,
+        contact_email VARCHAR(150),
+        contact_phone VARCHAR(80),
+        history TEXT NOT NULL,
+        vision TEXT NOT NULL,
+        mission TEXT NOT NULL,
+        hod_message TEXT NOT NULL,
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
 
-await pool.query(`
-  CREATE TABLE IF NOT EXISTS public.eleesa_courses (
-    course_id SERIAL PRIMARY KEY,
-    course_code VARCHAR(30) UNIQUE NOT NULL,
-    course_title VARCHAR(200) NOT NULL,
-    level VARCHAR(10) NOT NULL,
-    semester VARCHAR(10) NOT NULL,
-    credit_hours INTEGER NOT NULL DEFAULT 3,
-    prerequisites VARCHAR(200) DEFAULT 'None',
-    syllabus TEXT NOT NULL,
-    lecturer_name VARCHAR(150) NOT NULL,
-    lecturer_email VARCHAR(150),
-    updated_at TIMESTAMPTZ DEFAULT NOW()
-  )
-`);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS public.eleesa_courses (
+        course_id SERIAL PRIMARY KEY,
+        course_code VARCHAR(30) UNIQUE NOT NULL,
+        course_title VARCHAR(200) NOT NULL,
+        level VARCHAR(10) NOT NULL,
+        semester VARCHAR(10) NOT NULL,
+        credit_hours INTEGER NOT NULL DEFAULT 3,
+        prerequisites VARCHAR(200) DEFAULT 'None',
+        syllabus TEXT NOT NULL,
+        lecturer_name VARCHAR(150) NOT NULL,
+        lecturer_email VARCHAR(150),
+        updated_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
 
-await pool.query(`
-  CREATE TABLE IF NOT EXISTS public.eleesa_timetables (
-    entry_id SERIAL PRIMARY KEY,
-    entry_type VARCHAR(20) NOT NULL DEFAULT 'lecture',
-    level VARCHAR(10) NOT NULL,
-    day_or_date VARCHAR(60) NOT NULL,
-    time_slot VARCHAR(60) NOT NULL,
-    course_code VARCHAR(30) NOT NULL,
-    course_title VARCHAR(200) NOT NULL,
-    venue VARCHAR(120) NOT NULL,
-    lecturer_or_invigilator VARCHAR(150) NOT NULL,
-    created_at TIMESTAMPTZ DEFAULT NOW()
-  )
-`);
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS public.eleesa_timetables (
+        entry_id SERIAL PRIMARY KEY,
+        entry_type VARCHAR(20) NOT NULL DEFAULT 'lecture',
+        level VARCHAR(10) NOT NULL,
+        day_or_date VARCHAR(60) NOT NULL,
+        time_slot VARCHAR(60) NOT NULL,
+        course_code VARCHAR(30) NOT NULL,
+        course_title VARCHAR(200) NOT NULL,
+        venue VARCHAR(120) NOT NULL,
+        lecturer_or_invigilator VARCHAR(150) NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
 
-await pool.query(`
-  CREATE TABLE IF NOT EXISTS public.academic_calendar (
-    event_id SERIAL PRIMARY KEY,
-    title VARCHAR(200) NOT NULL,
-    category VARCHAR(40) NOT NULL DEFAULT 'Academic',
-    event_date VARCHAR(80) NOT NULL,
-    target_level VARCHAR(20) NOT NULL DEFAULT 'ALL',
-    description TEXT NOT NULL,
-    created_at TIMESTAMPTZ DEFAULT NOW()
-  )
-`);
-} catch (tblErr) {
-console.error('Wave 2 table creation error:', tblErr.message);
-}
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS public.academic_calendar (
+        event_id SERIAL PRIMARY KEY,
+        title VARCHAR(200) NOT NULL,
+        category VARCHAR(40) NOT NULL DEFAULT 'Academic',
+        event_date VARCHAR(80) NOT NULL,
+        target_level VARCHAR(20) NOT NULL DEFAULT 'ALL',
+        description TEXT NOT NULL,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      )
+    `);
+  } catch (tblErr) {
+    console.error('Wave 2 table creation error:', tblErr.message);
+  }
 
-try {
-await pool.query(`
-  ALTER TABLE public.staff_profiles
-    ADD COLUMN IF NOT EXISTS office_location VARCHAR(150) DEFAULT 'Engineering Block, 2nd Floor',
-    ADD COLUMN IF NOT EXISTS courses_taught TEXT DEFAULT 'Core EEE Modules',
-    ADD COLUMN IF NOT EXISTS research_interests TEXT DEFAULT 'Power Systems, Control & Embedded Electronics'
-`);
-} catch (alterErr) {
-console.error('staff_profiles alter warning:', alterErr.message);
-}
+  try {
+    await pool.query(`
+      ALTER TABLE public.staff_profiles
+        ADD COLUMN IF NOT EXISTS office_location VARCHAR(150) DEFAULT 'Engineering Block, 2nd Floor',
+        ADD COLUMN IF NOT EXISTS courses_taught TEXT DEFAULT 'Core EEE Modules',
+        ADD COLUMN IF NOT EXISTS research_interests TEXT DEFAULT 'Power Systems, Control & Embedded Electronics'
+    `);
+  } catch (alterErr) {
+    console.error('staff_profiles alter warning:', alterErr.message);
+  }
 
-try {
-const deptCheck = await pool.query('SELECT COUNT(*)::int AS cnt FROM public.department_info');
-if ((deptCheck.rows[0]?.cnt ?? 0) === 0) {
-  await pool.query(
-    `INSERT INTO public.department_info
-     (id, department_name, institution, location, office_hours, contact_email, contact_phone, history, vision, mission, hod_message)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
-    [
-      1,
-      'Department of Electrical & Electronic Engineering',
-      'University of Mines and Technology (UMaT)',
-      'Faculty of Engineering Block, UMaT Main Campus, Tarkwa',
-      'Monday – Friday • 8:00 AM – 5:00 PM GMT',
-      'eee.dept@umat.edu.gh',
-      '+233 (0) 312 320 324',
-      'Established to train world-class electrical and electronic engineers for Ghana’s power, mining, telecommunications, and industrial automation sectors, the department combines analytical theory with hands-on laboratory and substation training.',
-      'To be a premier centre of excellence in Electrical and Electronic Engineering education, sustainable energy systems, and applied technological innovation across Africa.',
-      'To produce ethically grounded, industry-ready engineers equipped with strong problem-solving, research, and leadership capabilities through modern laboratories and industry partnerships.',
-      'Welcome to the ELEESA Digital Grid. Whether you are a student, lecturer, or visitor, this hub connects our lecture halls, laboratories, and research groups into one unified engineering workspace.'
-    ]
-  );
-}
+  try {
+    const deptCheck = await pool.query('SELECT COUNT(*)::int AS cnt FROM public.department_info');
+    if ((deptCheck.rows[0]?.cnt ?? 0) === 0) {
+      await pool.query(
+        `INSERT INTO public.department_info
+         (id, department_name, institution, location, office_hours, contact_email, contact_phone, history, vision, mission, hod_message)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`,
+        [
+          1,
+          'Department of Electrical & Electronic Engineering',
+          'University of Mines and Technology (UMaT)',
+          'Faculty of Engineering Block, UMaT Main Campus, Tarkwa',
+          'Monday – Friday • 8:00 AM – 5:00 PM GMT',
+          'eee.dept@umat.edu.gh',
+          '+233 (0) 312 320 324',
+          'Established to train world-class electrical and electronic engineers for Ghana’s power, mining, telecommunications, and industrial automation sectors, the department combines analytical theory with hands-on laboratory and substation training.',
+          'To be a premier centre of excellence in Electrical and Electronic Engineering education, sustainable energy systems, and applied technological innovation across Africa.',
+          'To produce ethically grounded, industry-ready engineers equipped with strong problem-solving, research, and leadership capabilities through modern laboratories and industry partnerships.',
+          'Welcome to the ELEESA Digital Grid. Whether you are a student, lecturer, or visitor, this hub connects our lecture halls, laboratories, and research groups into one unified engineering workspace.',
+        ]
+      );
+    }
 
-const courseCount = await pool.query('SELECT COUNT(*)::int AS cnt FROM public.eleesa_courses');
-if (courseCount.rows[0].cnt === 0) {
-  const seedCourses = [
-    ['EL 151', 'Applied Electricity & Circuit Fundamentals', '100', '1', 3, 'None', 'DC/AC network theorems, mesh and nodal analysis, phasors, resonance, and single-phase power circuits.', 'Dr. K. Mensah', 'kmensah@umat.edu.gh'],
-    ['EL 152', 'Basic Electronics & Semiconductor Devices', '100', '2', 3, 'EL 151', 'PN junction diodes, rectifiers, BJT and MOSFET biasing, small-signal amplifiers, and operational amplifier basics.', 'Ing. A. Boateng', 'aboateng@umat.edu.gh'],
-    ['EL 251', 'Electromagnetic Field Theory', '200', '1', 3, 'EL 151', 'Vector calculus, electrostatics, magnetostatics, Faraday’s law, Maxwell’s equations, and transmission line fundamentals.', 'Dr. E. Osei-Tutu', 'eoseitutu@umat.edu.gh'],
-    ['EL 254', 'Digital Logic & Microprocessor Systems', '200', '2', 3, 'EL 152', 'Boolean algebra, combinational and sequential logic design, VHDL basics, and 8-bit/32-bit microcontroller architecture.', 'Ing. S. Owusu', 'sowusu@umat.edu.gh'],
-    ['EL 351', 'Control Systems Engineering', '300', '1', 3, 'EL 251', 'Transfer functions, state-space modeling, time-domain stability, Routh-Hurwitz criterion, root locus, and Bode/Nyquist frequency design.', 'Dr. M. Asante', 'masante@umat.edu.gh'],
-    ['EL 353', 'Power Systems Analysis & Protection', '300', '1', 3, 'EL 251', 'Per-unit system, symmetrical components, load flow studies (Gauss-Seidel & Newton-Raphson), fault analysis, and relay coordination.', 'Prof. J. K. Gyimah', 'jkgyimah@umat.edu.gh'],
-    ['EL 356', 'Power Electronics & Electric Drives', '300', '2', 3, 'EL 152, EL 353', 'Controlled rectifiers, DC-DC choppers, PWM inverters, and variable-speed induction/DC motor drives.', 'Ing. R. Darko', 'rdarko@umat.edu.gh'],
-    ['EL 451', 'High Voltage Engineering & Substations', '400', '1', 3, 'EL 353', 'Dielectric breakdown mechanisms, surge arresters, insulation coordination, switchgear, and primary substation design.', 'Prof. J. K. Gyimah', 'jkgyimah@umat.edu.gh'],
-    ['EL 454', 'Industrial Automation & SCADA Systems', '400', '2', 3, 'EL 351', 'PLC ladder logic programming, industrial fieldbuses, SCADA telemetry, and smart grid instrumentation.', 'Dr. M. Asante', 'masante@umat.edu.gh']
-  ];
-  for (const c of seedCourses) {
-    await pool.query(
-      `INSERT INTO public.eleesa_courses
-       (course_code, course_title, level, semester, credit_hours, prerequisites, syllabus, lecturer_name, lecturer_email)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (course_code) DO NOTHING`,
-      c
-    );
+    const courseCount = await pool.query('SELECT COUNT(*)::int AS cnt FROM public.eleesa_courses');
+    if (courseCount.rows[0].cnt === 0) {
+      const seedCourses = [
+        ['EL 151', 'Applied Electricity & Circuit Fundamentals', '100', '1', 3, 'None', 'DC/AC network theorems, mesh and nodal analysis, phasors, resonance, and single-phase power circuits.', 'Dr. K. Mensah', 'kmensah@umat.edu.gh'],
+        ['EL 152', 'Basic Electronics & Semiconductor Devices', '100', '2', 3, 'EL 151', 'PN junction diodes, rectifiers, BJT and MOSFET biasing, small-signal amplifiers, and operational amplifier basics.', 'Ing. A. Boateng', 'aboateng@umat.edu.gh'],
+        ['EL 251', 'Electromagnetic Field Theory', '200', '1', 3, 'EL 151', 'Vector calculus, electrostatics, magnetostatics, Faraday’s law, Maxwell’s equations, and transmission line fundamentals.', 'Dr. E. Osei-Tutu', 'eoseitutu@umat.edu.gh'],
+        ['EL 254', 'Digital Logic & Microprocessor Systems', '200', '2', 3, 'EL 152', 'Boolean algebra, combinational and sequential logic design, VHDL basics, and 8-bit/32-bit microcontroller architecture.', 'Ing. S. Owusu', 'sowusu@umat.edu.gh'],
+        ['EL 351', 'Control Systems Engineering', '300', '1', 3, 'EL 251', 'Transfer functions, state-space modeling, time-domain stability, Routh-Hurwitz criterion, root locus, and Bode/Nyquist frequency design.', 'Dr. M. Asante', 'masante@umat.edu.gh'],
+        ['EL 353', 'Power Systems Analysis & Protection', '300', '1', 3, 'EL 251', 'Per-unit system, symmetrical components, load flow studies (Gauss-Seidel & Newton-Raphson), fault analysis, and relay coordination.', 'Prof. J. K. Gyimah', 'jkgyimah@umat.edu.gh'],
+        ['EL 356', 'Power Electronics & Electric Drives', '300', '2', 3, 'EL 152, EL 353', 'Controlled rectifiers, DC-DC choppers, PWM inverters, and variable-speed induction/DC motor drives.', 'Ing. R. Darko', 'rdarko@umat.edu.gh'],
+        ['EL 451', 'High Voltage Engineering & Substations', '400', '1', 3, 'EL 353', 'Dielectric breakdown mechanisms, surge arresters, insulation coordination, switchgear, and primary substation design.', 'Prof. J. K. Gyimah', 'jkgyimah@umat.edu.gh'],
+        ['EL 454', 'Industrial Automation & SCADA Systems', '400', '2', 3, 'EL 351', 'PLC ladder logic programming, industrial fieldbuses, SCADA telemetry, and smart grid instrumentation.', 'Dr. M. Asante', 'masante@umat.edu.gh'],
+      ];
+      for (const c of seedCourses) {
+        await pool.query(
+          `INSERT INTO public.eleesa_courses
+           (course_code, course_title, level, semester, credit_hours, prerequisites, syllabus, lecturer_name, lecturer_email)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (course_code) DO NOTHING`,
+          c
+        );
+      }
+    }
+
+    const ttCount = await pool.query('SELECT COUNT(*)::int AS cnt FROM public.eleesa_timetables');
+    if (ttCount.rows[0].cnt === 0) {
+      const seedSlots = [
+        ['lecture', '100', 'Monday', '08:00 AM – 10:00 AM', 'EL 151', 'Applied Electricity & Circuit Fundamentals', 'LT 1 (Main Block)', 'Dr. K. Mensah'],
+        ['lecture', '200', 'Monday', '10:30 AM – 12:30 PM', 'EL 251', 'Electromagnetic Field Theory', 'LT 2 (Eng. Block)', 'Dr. E. Osei-Tutu'],
+        ['lecture', '300', 'Monday', '08:00 AM – 10:00 AM', 'EL 351', 'Control Systems Engineering', 'EEE Lecture Room 3', 'Dr. M. Asante'],
+        ['lecture', '300', 'Wednesday', '01:30 PM – 03:30 PM', 'EL 353', 'Power Systems Analysis & Protection', 'Power Lab Seminar Room', 'Prof. J. K. Gyimah'],
+        ['lecture', '400', 'Tuesday', '09:00 AM – 11:00 AM', 'EL 451', 'High Voltage Engineering & Substations', 'High Voltage Wing', 'Prof. J. K. Gyimah'],
+        ['exam', '300', 'Dec 08, 2026', '09:00 AM – 12:00 PM', 'EL 351', 'Control Systems Engineering', 'Main Auditorium Hall A', 'Dr. M. Asante'],
+        ['exam', '300', 'Dec 11, 2026', '09:00 AM – 12:00 PM', 'EL 353', 'Power Systems Analysis & Protection', 'Main Auditorium Hall A', 'Prof. J. K. Gyimah'],
+        ['exam', '100', 'Dec 07, 2026', '09:00 AM – 12:00 PM', 'EL 151', 'Applied Electricity & Circuit Fundamentals', 'Engineering Exam Hall', 'Dr. K. Mensah'],
+        ['exam', '200', 'Dec 09, 2026', '02:00 PM – 05:00 PM', 'EL 251', 'Electromagnetic Field Theory', 'Engineering Exam Hall', 'Dr. E. Osei-Tutu'],
+        ['exam', '400', 'Dec 10, 2026', '09:00 AM – 12:00 PM', 'EL 451', 'High Voltage Engineering & Substations', 'Main Auditorium Hall B', 'Prof. J. K. Gyimah'],
+      ];
+      for (const s of seedSlots) {
+        await pool.query(
+          `INSERT INTO public.eleesa_timetables
+           (entry_type, level, day_or_date, time_slot, course_code, course_title, venue, lecturer_or_invigilator)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
+          s
+        );
+      }
+    }
+
+    const calCount = await pool.query('SELECT COUNT(*)::int AS cnt FROM public.academic_calendar');
+    if (calCount.rows[0].cnt === 0) {
+      const seedEvents = [
+        ['Course Registration & Add/Drop Window Closes', 'Deadline', 'Nov 28, 2026', 'ALL', 'Final deadline for confirming Semester 1 courses on the student portal.'],
+        ['Mid-Semester Practical & Lab Assessment Week', 'Academic', 'Dec 01 – Dec 04, 2026', 'ALL', 'Mandatory laboratory practical evaluations across Machines, Power, and Electronics labs.'],
+        ['End-of-Semester Written Examinations', 'Exams', 'Dec 07 – Dec 18, 2026', 'ALL', 'University-wide end-of-semester examinations. Bring student ID and approved non-programmable calculators.'],
+        ['Final-Year Project Topic Defense', 'Deadline', 'Dec 15, 2026', '400', 'Level 400 students present project problem statements and block diagrams to faculty supervisors.'],
+        ['Inter-Semester Break & Industrial Attachment Prep', 'Holiday', 'Dec 21, 2026 – Jan 10, 2027', 'ALL', 'Semester break and industrial placement letter collection at the departmental office.'],
+      ];
+      for (const ev of seedEvents) {
+        await pool.query(
+          `INSERT INTO public.academic_calendar (title, category, event_date, target_level, description)
+           VALUES ($1,$2,$3,$4,$5)`,
+          ev
+        );
+      }
+    }
+  } catch (seedErr) {
+    console.error('Wave 2 seed warning:', seedErr.message);
   }
 }
 
-const ttCount = await pool.query('SELECT COUNT(*)::int AS cnt FROM public.eleesa_timetables');
-if (ttCount.rows[0].cnt === 0) {
-  const seedSlots = [
-    ['lecture', '100', 'Monday', '08:00 AM – 10:00 AM', 'EL 151', 'Applied Electricity & Circuit Fundamentals', 'LT 1 (Main Block)', 'Dr. K. Mensah'],
-    ['lecture', '200', 'Monday', '10:30 AM – 12:30 PM', 'EL 251', 'Electromagnetic Field Theory', 'LT 2 (Eng. Block)', 'Dr. E. Osei-Tutu'],
-    ['lecture', '300', 'Monday', '08:00 AM – 10:00 AM', 'EL 351', 'Control Systems Engineering', 'EEE Lecture Room 3', 'Dr. M. Asante'],
-    ['lecture', '300', 'Wednesday', '01:30 PM – 03:30 PM', 'EL 353', 'Power Systems Analysis & Protection', 'Power Lab Seminar Room', 'Prof. J. K. Gyimah'],
-    ['lecture', '400', 'Tuesday', '09:00 AM – 11:00 AM', 'EL 451', 'High Voltage Engineering & Substations', 'High Voltage Wing', 'Prof. J. K. Gyimah'],
-    ['exam', '300', 'Dec 08, 2026', '09:00 AM – 12:00 PM', 'EL 351', 'Control Systems Engineering', 'Main Auditorium Hall A', 'Dr. M. Asante'],
-    ['exam', '300', 'Dec 11, 2026', '09:00 AM – 12:00 PM', 'EL 353', 'Power Systems Analysis & Protection', 'Main Auditorium Hall A', 'Prof. J. K. Gyimah'],
-    ['exam', '100', 'Dec 07, 2026', '09:00 AM – 12:00 PM', 'EL 151', 'Applied Electricity & Circuit Fundamentals', 'Engineering Exam Hall', 'Dr. K. Mensah'],
-    ['exam', '200', 'Dec 09, 2026', '02:00 PM – 05:00 PM', 'EL 251', 'Electromagnetic Field Theory', 'Engineering Exam Hall', 'Dr. E. Osei-Tutu'],
-    ['exam', '400', 'Dec 10, 2026', '09:00 AM – 12:00 PM', 'EL 451', 'High Voltage Engineering & Substations', 'Main Auditorium Hall B', 'Prof. J. K. Gyimah']
-  ];
-  for (const s of seedSlots) {
-    await pool.query(
-      `INSERT INTO public.eleesa_timetables
-       (entry_type, level, day_or_date, time_slot, course_code, course_title, venue, lecturer_or_invigilator)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-      s
-    );
-  }
-}
-
-const calCount = await pool.query('SELECT COUNT(*)::int AS cnt FROM public.academic_calendar');
-if (calCount.rows[0].cnt === 0) {
-  const seedEvents = [
-    ['Course Registration & Add/Drop Window Closes', 'Deadline', 'Nov 28, 2026', 'ALL', 'Final deadline for confirming Semester 1 courses on the student portal.'],
-    ['Mid-Semester Practical & Lab Assessment Week', 'Academic', 'Dec 01 – Dec 04, 2026', 'ALL', 'Mandatory laboratory practical evaluations across Machines, Power, and Electronics labs.'],
-    ['End-of-Semester Written Examinations', 'Exams', 'Dec 07 – Dec 18, 2026', 'ALL', 'University-wide end-of-semester examinations. Bring student ID and approved non-programmable calculators.'],
-    ['Final-Year Project Topic Defense', 'Deadline', 'Dec 15, 2026', '400', 'Level 400 students present project problem statements and block diagrams to faculty supervisors.'],
-    ['Inter-Semester Break & Industrial Attachment Prep', 'Holiday', 'Dec 21, 2026 – Jan 10, 2027', 'ALL', 'Semester break and industrial placement letter collection at the departmental office.']
-  ];
-  for (const ev of seedEvents) {
-    await pool.query(
-      `INSERT INTO public.academic_calendar (title, category, event_date, target_level, description)
-       VALUES ($1,$2,$3,$4,$5)`,
-      ev
-    );
-  }
-}
-} catch (seedErr) {
-console.error('Wave 2 seed warning:', seedErr.message);
-}
-}
-// GET /api/academic/overview (Item #1: Home Dashboard Live Feed)
 async function ensureTimetableAndCalendarSeeded() {
   const diagnostics = { timetableError: null, calendarError: null, timetableCount: 0, calendarCount: 0 };
 
@@ -1514,7 +1520,7 @@ async function ensureTimetableAndCalendarSeeded() {
         ['exam', '300', 'Dec 11, 2026', '09:00 AM – 12:00 PM', 'EL 353', 'Power Systems Analysis & Protection', 'Main Auditorium Hall A', 'Prof. J. K. Gyimah'],
         ['exam', '100', 'Dec 07, 2026', '09:00 AM – 12:00 PM', 'EL 151', 'Applied Electricity & Circuit Fundamentals', 'Engineering Exam Hall', 'Dr. K. Mensah'],
         ['exam', '200', 'Dec 09, 2026', '02:00 PM – 05:00 PM', 'EL 251', 'Electromagnetic Field Theory', 'Engineering Exam Hall', 'Dr. E. Osei-Tutu'],
-        ['exam', '400', 'Dec 10, 2026', '09:00 AM – 12:00 PM', 'EL 451', 'High Voltage Engineering & Substations', 'Main Auditorium Hall B', 'Prof. J. K. Gyimah']
+        ['exam', '400', 'Dec 10, 2026', '09:00 AM – 12:00 PM', 'EL 451', 'High Voltage Engineering & Substations', 'Main Auditorium Hall B', 'Prof. J. K. Gyimah'],
       ];
       for (const s of seedSlots) {
         await pool.query(
@@ -1541,7 +1547,7 @@ async function ensureTimetableAndCalendarSeeded() {
         ['Mid-Semester Practical & Lab Assessment Week', 'Academic', 'Dec 01 – Dec 04, 2026', 'ALL', 'Mandatory laboratory practical evaluations across Machines, Power, and Electronics labs.'],
         ['End-of-Semester Written Examinations', 'Exams', 'Dec 07 – Dec 18, 2026', 'ALL', 'University-wide end-of-semester examinations. Bring student ID and approved non-programmable calculators.'],
         ['Final-Year Project Topic Defense', 'Deadline', 'Dec 15, 2026', '400', 'Level 400 students present project problem statements and block diagrams to faculty supervisors.'],
-        ['Inter-Semester Break & Industrial Attachment Prep', 'Holiday', 'Dec 21, 2026 – Jan 10, 2027', 'ALL', 'Semester break and industrial placement letter collection at the departmental office.']
+        ['Inter-Semester Break & Industrial Attachment Prep', 'Holiday', 'Dec 21, 2026 – Jan 10, 2027', 'ALL', 'Semester break and industrial placement letter collection at the departmental office.'],
       ];
       for (const ev of seedEvents) {
         await pool.query(
@@ -1560,12 +1566,14 @@ async function ensureTimetableAndCalendarSeeded() {
 
   return diagnostics;
 }
+
 app.put('/api/academic/department', async (req, res) => {
   try {
     const requesterEmail = (req.body.email || '').toString().trim().toLowerCase();
     const requesterRole = (req.body.role || '').toString().trim().toLowerCase();
 
-    let isHod = requesterRole === 'hod_admin' || requesterRole === 'hodadmin' || requesterRole === 'hod';
+    let isHod =
+      requesterRole === 'hod_admin' || requesterRole === 'hodadmin' || requesterRole === 'hod';
 
     if (!isHod && requesterEmail) {
       const userCheck = await pool.query(
@@ -1708,10 +1716,8 @@ app.get('/api/academic/overview', async (req, res) => {
   await seedWave2DefaultsIfEmpty();
   const level = String(req.query.level || '100').trim();
   try {
-    
-  await seedWave2DefaultsIfEmpty();
-  const seedDiagnostics = await ensureTimetableAndCalendarSeeded();
-  const [deptRes, ttRes, calRes, courseRes] = await Promise.all([
+    const seedDiagnostics = await ensureTimetableAndCalendarSeeded();
+    const [deptRes, ttRes, calRes, courseRes] = await Promise.all([
       pool.query('SELECT * FROM public.department_info ORDER BY id ASC NULLS LAST LIMIT 1'),
       pool.query(
         `SELECT * FROM public.eleesa_timetables
@@ -1729,18 +1735,25 @@ app.get('/api/academic/overview', async (req, res) => {
     ]);
 
     res.json({
-      department: (deptRes.rows[0] && deptRes.rows[0].department_name) ? deptRes.rows[0] : {
-        department_name: 'Department of Electrical & Electronic Engineering',
-        institution: 'University of Mines and Technology (UMaT)',
-        location: 'Faculty of Engineering Block, UMaT Main Campus, Tarkwa',
-        office_hours: 'Monday – Friday • 8:00 AM – 5:00 PM GMT',
-        contact_email: 'eee.dept@umat.edu.gh',
-        contact_phone: '+233 (0) 312 320 324',
-        history: 'Established to train world-class electrical and electronic engineers for Ghana’s power, mining, telecommunications, and industrial automation sectors, the department combines analytical theory with hands-on laboratory and substation training.',
-        vision: 'To be a premier centre of excellence in Electrical and Electronic Engineering education, sustainable energy systems, and applied technological innovation across Africa.',
-        mission: 'To produce ethically grounded, industry-ready engineers equipped with strong problem-solving, research, and leadership capabilities through modern laboratories and industry partnerships.',
-        hod_message: 'Welcome to the ELEESA Digital Grid. Whether you are a student, lecturer, or visitor, this hub connects our lecture halls, laboratories, and research groups into one unified engineering workspace.'
-      },
+      department:
+        deptRes.rows[0] && deptRes.rows[0].department_name
+          ? deptRes.rows[0]
+          : {
+              department_name: 'Department of Electrical & Electronic Engineering',
+              institution: 'University of Mines and Technology (UMaT)',
+              location: 'Faculty of Engineering Block, UMaT Main Campus, Tarkwa',
+              office_hours: 'Monday – Friday • 8:00 AM – 5:00 PM GMT',
+              contact_email: 'eee.dept@umat.edu.gh',
+              contact_phone: '+233 (0) 312 320 324',
+              history:
+                'Established to train world-class electrical and electronic engineers for Ghana’s power, mining, telecommunications, and industrial automation sectors, the department combines analytical theory with hands-on laboratory and substation training.',
+              vision:
+                'To be a premier centre of excellence in Electrical and Electronic Engineering education, sustainable energy systems, and applied technological innovation across Africa.',
+              mission:
+                'To produce ethically grounded, industry-ready engineers equipped with strong problem-solving, research, and leadership capabilities through modern laboratories and industry partnerships.',
+              hod_message:
+                'Welcome to the ELEESA Digital Grid. Whether you are a student, lecturer, or visitor, this hub connects our lecture halls, laboratories, and research groups into one unified engineering workspace.',
+            },
       schedule: ttRes.rows,
       calendar: calRes.rows,
       seedDiagnostics,
@@ -1751,7 +1764,7 @@ app.get('/api/academic/overview', async (req, res) => {
   }
 });
 
-// POST /api/academic/department-info (Item #2: HoD Edit About Department)
+// POST /api/academic/department-info (HoD Edit About Department)
 app.post('/api/academic/department-info', async (req, res) => {
   await ensureWave2Ready();
   const {
@@ -1811,7 +1824,6 @@ app.post('/api/academic/department-info', async (req, res) => {
   }
 });
 
-// GET /api/academic/courses & POST /api/academic/courses (Item #4)
 async function seedWave2DefaultsIfEmpty() {
   try {
     await pool.query(`
@@ -1852,7 +1864,7 @@ async function seedWave2DefaultsIfEmpty() {
           'Established to train world-class electrical and electronic engineers for Ghana’s power, mining, telecommunications, and industrial automation sectors, the department combines analytical theory with hands-on laboratory and substation training.',
           'To be a premier centre of excellence in Electrical and Electronic Engineering education, sustainable energy systems, and applied technological innovation across Africa.',
           'To produce ethically grounded, industry-ready engineers equipped with strong problem-solving, research, and leadership capabilities through modern laboratories and industry partnerships.',
-          'Welcome to the ELEESA Digital Grid. Whether you are a student, lecturer, or visitor, this hub connects our lecture halls, laboratories, and research groups into one unified engineering workspace.'
+          'Welcome to the ELEESA Digital Grid. Whether you are a student, lecturer, or visitor, this hub connects our lecture halls, laboratories, and research groups into one unified engineering workspace.',
         ]
       );
     }
@@ -1873,7 +1885,7 @@ async function seedWave2DefaultsIfEmpty() {
         ['exam', '300', 'Dec 11, 2026', '09:00 AM – 12:00 PM', 'EL 353', 'Power Systems Analysis & Protection', 'Main Auditorium Hall A', 'Prof. J. K. Gyimah'],
         ['exam', '100', 'Dec 07, 2026', '09:00 AM – 12:00 PM', 'EL 151', 'Applied Electricity & Circuit Fundamentals', 'Engineering Exam Hall', 'Dr. K. Mensah'],
         ['exam', '200', 'Dec 09, 2026', '02:00 PM – 05:00 PM', 'EL 251', 'Electromagnetic Field Theory', 'Engineering Exam Hall', 'Dr. E. Osei-Tutu'],
-        ['exam', '400', 'Dec 10, 2026', '09:00 AM – 12:00 PM', 'EL 451', 'High Voltage Engineering & Substations', 'Main Auditorium Hall B', 'Prof. J. K. Gyimah']
+        ['exam', '400', 'Dec 10, 2026', '09:00 AM – 12:00 PM', 'EL 451', 'High Voltage Engineering & Substations', 'Main Auditorium Hall B', 'Prof. J. K. Gyimah'],
       ];
       for (const s of seedSlots) {
         await pool.query(
@@ -1896,7 +1908,7 @@ async function seedWave2DefaultsIfEmpty() {
         ['Mid-Semester Practical & Lab Assessment Week', 'Academic', 'Dec 01 – Dec 04, 2026', 'ALL', 'Mandatory laboratory practical evaluations across Machines, Power, and Electronics labs.'],
         ['End-of-Semester Written Examinations', 'Exams', 'Dec 07 – Dec 18, 2026', 'ALL', 'University-wide end-of-semester examinations. Bring student ID and approved non-programmable calculators.'],
         ['Final-Year Project Topic Defense', 'Deadline', 'Dec 15, 2026', '400', 'Level 400 students present project problem statements and block diagrams to faculty supervisors.'],
-        ['Inter-Semester Break & Industrial Attachment Prep', 'Holiday', 'Dec 21, 2026 – Jan 10, 2027', 'ALL', 'Semester break and industrial placement letter collection at the departmental office.']
+        ['Inter-Semester Break & Industrial Attachment Prep', 'Holiday', 'Dec 21, 2026 – Jan 10, 2027', 'ALL', 'Semester break and industrial placement letter collection at the departmental office.'],
       ];
       for (const ev of seedEvents) {
         await pool.query(
@@ -1910,6 +1922,7 @@ async function seedWave2DefaultsIfEmpty() {
     console.error('seed academic_calendar warning:', calErr.message);
   }
 }
+
 app.get('/api/academic/courses', async (req, res) => {
   await ensureWave2Ready();
   let seedDebug = null;
@@ -1928,7 +1941,7 @@ app.get('/api/academic/courses', async (req, res) => {
         ['EL 353', 'Power Systems Analysis & Protection', '300', '1', 3, 'EL 251', 'Per-unit system, symmetrical components, load flow studies (Gauss-Seidel & Newton-Raphson), fault analysis, and relay coordination.', 'Prof. J. K. Gyimah', 'jkgyimah@umat.edu.gh'],
         ['EL 356', 'Power Electronics & Electric Drives', '300', '2', 3, 'EL 152, EL 353', 'Controlled rectifiers, DC-DC choppers, PWM inverters, and variable-speed induction/DC motor drives.', 'Ing. R. Darko', 'rdarko@umat.edu.gh'],
         ['EL 451', 'High Voltage Engineering & Substations', '400', '1', 3, 'EL 353', 'Dielectric breakdown mechanisms, surge arresters, insulation coordination, switchgear, and primary substation design.', 'Prof. J. K. Gyimah', 'jkgyimah@umat.edu.gh'],
-        ['EL 454', 'Industrial Automation & SCADA Systems', '400', '2', 3, 'EL 351', 'PLC ladder logic programming, industrial fieldbuses, SCADA telemetry, and smart grid instrumentation.', 'Dr. M. Asante', 'masante@umat.edu.gh']
+        ['EL 454', 'Industrial Automation & SCADA Systems', '400', '2', 3, 'EL 351', 'PLC ladder logic programming, industrial fieldbuses, SCADA telemetry, and smart grid instrumentation.', 'Dr. M. Asante', 'masante@umat.edu.gh'],
       ];
 
       for (const row of fallbackCourses) {
@@ -2016,10 +2029,7 @@ app.post('/api/academic/courses', async (req, res) => {
   }
 });
 
-// GET & POST /api/academic/timetable & /api/academic/calendar (Item #5)
 app.get('/api/academic/timetable', async (req, res) => {
-  await ensureWave2Ready();
-  await seedWave2DefaultsIfEmpty();
   await ensureWave2Ready();
   await seedWave2DefaultsIfEmpty();
   try {
@@ -2030,7 +2040,6 @@ app.get('/api/academic/timetable', async (req, res) => {
     res.json({
       timetables: ttRes.rows,
       calendar: calRes.rows,
-  
     });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -2113,7 +2122,6 @@ app.post('/api/academic/calendar', async (req, res) => {
   }
 });
 
-// POST /api/academic/staff-update (Item #3: Lecturer/HoD Staff Card Editor)
 app.post('/api/academic/staff-update', async (req, res) => {
   await ensureWave2Ready();
   const {
@@ -2235,6 +2243,7 @@ async function initAndSeedWave3() {
         student_names VARCHAR(220) NOT NULL,
         supervisor_name VARCHAR(150) NOT NULL,
         abstract TEXT NOT NULL,
+        file_url TEXT DEFAULT '',
         status VARCHAR(30) NOT NULL DEFAULT 'Approved',
         created_at TIMESTAMPTZ DEFAULT NOW()
       )
@@ -2252,10 +2261,18 @@ async function initAndSeedWave3() {
         role_title VARCHAR(150) DEFAULT 'Electrical Engineering Intern',
         duration VARCHAR(60) DEFAULT '8 Weeks',
         supervisor_contact VARCHAR(150) DEFAULT '',
+        file_url TEXT DEFAULT '',
         status VARCHAR(30) NOT NULL DEFAULT 'Open Slot',
         logbook_summary TEXT DEFAULT '',
         created_at TIMESTAMPTZ DEFAULT NOW()
       )
+    `);
+
+    await pool.query(`
+      ALTER TABLE public.eleesa_projects
+        ADD COLUMN IF NOT EXISTS file_url TEXT DEFAULT '';
+      ALTER TABLE public.eleesa_attachments
+        ADD COLUMN IF NOT EXISTS file_url TEXT DEFAULT '';
     `);
   } catch (ddlErr) {
     console.error('Wave 3 DDL warning:', ddlErr.message);
@@ -2270,7 +2287,7 @@ async function initAndSeedWave3() {
         ['PWM Inverter & Three-Phase Drive Lab Manual', 'EL 356', '300', 'Lab Manual', 'https://umat.edu.gh/eee/resources/el356-drive-lab.pdf', 'Safety checklist, oscilloscope probe setup, and duty-cycle measurement tables.', 'Ing. R. Darko', 'lecturer', 'approved'],
         ['Applied Electricity Mesh & Nodal Solved Problem Bank', 'EL 151', '100', 'Tutorial Sheet', 'https://umat.edu.gh/eee/resources/el151-tutorials.pdf', 'Step-by-step DC/AC circuit theorems and phasor diagrams for Level 100.', 'Dr. K. Mensah', 'lecturer', 'approved'],
         ['VHDL & Microcontroller Interfacing Reference Guide', 'EL 254', '200', 'Lecture Notes', 'https://umat.edu.gh/eee/resources/el254-microcontrollers.pdf', 'Timer interrupts, ADC register mapping, and combinational logic synthesis.', 'Ing. S. Owusu', 'lecturer', 'approved'],
-        ['High Voltage Substation Insulation & Switchgear Notes', 'EL 451', '400', 'Lecture Notes', 'https://umat.edu.gh/eee/resources/el451-hv-substations.pdf', 'Surge arresters, SF6 circuit breakers, and primary substation busbar layouts.', 'Prof. J. K. Gyimah', 'lecturer', 'approved']
+        ['High Voltage Substation Insulation & Switchgear Notes', 'EL 451', '400', 'Lecture Notes', 'https://umat.edu.gh/eee/resources/el451-hv-substations.pdf', 'Surge arresters, SF6 circuit breakers, and primary substation busbar layouts.', 'Prof. J. K. Gyimah', 'lecturer', 'approved'],
       ];
       for (const r of resources) {
         await pool.query(
@@ -2298,7 +2315,7 @@ async function initAndSeedWave3() {
         ['Control Systems & Instrumentation Lab', 'PID Servo Motor & Coupled Tank Process Rig', 'CS-PID-501', 5, 'Available', 'Real-time MATLAB/Simulink hardware-in-the-loop position and level control trainer.'],
         ['Control Systems & Instrumentation Lab', 'Siemens S7-1200 PLC & SCADA Automation Rack', 'CS-PLC-120', 4, 'In Use', 'Industrial ladder logic controller with HMI touchscreen and pneumatic actuators.'],
         ['Telecommunications & Microwave Lab', '3GHz RF Spectrum Analyzer & Vector Signal Generator', 'TC-RFS-300', 3, 'Available', 'AM/FM/QAM modulation analyzer and antenna radiation pattern test bench.'],
-        ['Telecommunications & Microwave Lab', 'Optical Fiber & Software-Defined Radio (SDR) Kit', 'TC-SDR-210', 5, 'Available', 'Single-mode fiber attenuation bench and USRP SDR transceiver modules.']
+        ['Telecommunications & Microwave Lab', 'Optical Fiber & Software-Defined Radio (SDR) Kit', 'TC-SDR-210', 5, 'Available', 'Single-mode fiber attenuation bench and USRP SDR transceiver modules.'],
       ];
       for (const eq of equipment) {
         await pool.query(
@@ -2321,7 +2338,7 @@ async function initAndSeedWave3() {
         ['Solar-PV & Battery Hybrid Microgrid Energy Management System for Mining Host Communities', 'Renewable Energy', '2025/2026', 'Daniel Boateng & Efua Arthur', 'Dr. M. Asante', 'Implements fuzzy-logic load shedding and MPPT charge control to maintain uninterrupted power for clinics and schools during grid outages.', 'Approved'],
         ['PLC & SCADA Automated Conveyor Belt Slip and Over-Temperature Protection for Underground Mines', 'Industrial Automation', '2025/2026', 'Josephine Kyei & Samuel Tetteh', 'Ing. R. Darko', 'Integrates infrared thermal sensors, rotary encoders, and Siemens PLC interlocks to prevent conveyor fires in harsh mining environments.', 'Approved'],
         ['Smart Prepaid Energy Meter with Non-Intrusive Appliance Load Monitoring (NILM)', 'Embedded & IoT', '2024/2025', 'Emmanuel Quansah', 'Ing. S. Owusu', 'Uses harmonic current signatures on an ESP32-S3 microcontroller to disaggregate household appliance consumption and detect meter bypass.', 'Completed'],
-        ['Condition Monitoring of Three-Phase Induction Motors via Vibration & Stator Current FFT', 'Electrical Machines', '2024/2025', 'Priscilla Donkor & Kelvin Appiah', 'Dr. K. Mensah', 'Detects early-stage rotor bar and bearing degradation using spectral sideband analysis.', 'Completed']
+        ['Condition Monitoring of Three-Phase Induction Motors via Vibration & Stator Current FFT', 'Electrical Machines', '2024/2025', 'Priscilla Donkor & Kelvin Appiah', 'Dr. K. Mensah', 'Detects early-stage rotor bar and bearing degradation using spectral sideband analysis.', 'Completed'],
       ];
       for (const pr of projects) {
         await pool.query(
@@ -2344,7 +2361,7 @@ async function initAndSeedWave3() {
         ['Ghana Grid Company (GRIDCo) – Tarkwa Area', 'Power Transmission', 'Tarkwa, Western Region', null, null, '300', 'Transmission & SCADA Intern', '8 Weeks', 'tarkwa.ops@gridcogh.com', 'Open Slot', '161kV substation operations, protection relay testing, and grid telemetry monitoring.'],
         ['Volta River Authority (VRA) – Aboadze Thermal Complex', 'Power Generation', 'Aboadze, Western Region', null, null, '300', 'Electrical Maintenance Intern', '8 Weeks', 'hr.aboadze@vra.com', 'Open Slot', 'Combined-cycle gas turbine generator excitation, transformer oil testing, and plant instrumentation.'],
         ['Gold Fields Ghana Ltd – Tarkwa Mine', 'Mining & Automation', 'Tarkwa, Western Region', null, null, '300', 'Plant Electrical & PLC Intern', '8 Weeks', 'training.tarkwa@goldfields.com', 'Open Slot', 'High-voltage mill drives, PLC/SCADA process control, and underground power distribution.'],
-        ['MTN Ghana – Western Technical Operations', 'Telecommunications', 'Takoradi, Western Region', null, null, '300', 'RF & Core Network Intern', '8 Weeks', 'tech.interns@mtn.com.gh', 'Open Slot', 'Base transceiver station power systems, fiber-optic transmission, and network optimization.']
+        ['MTN Ghana – Western Technical Operations', 'Telecommunications', 'Takoradi, Western Region', null, null, '300', 'RF & Core Network Intern', '8 Weeks', 'tech.interns@mtn.com.gh', 'Open Slot', 'Base transceiver station power systems, fiber-optic transmission, and network optimization.'],
       ];
       for (const at of attachments) {
         await pool.query(
@@ -2367,13 +2384,18 @@ app.get('/api/wave3/resources', async (req, res) => {
   try {
     const clauses = [];
     const params = [];
-    if (!includePending) { clauses.push(`status = 'approved'`); }
+    if (!includePending) {
+      clauses.push(`status = 'approved'`);
+    }
     if (level && level !== 'ALL') {
       params.push(level);
       clauses.push(`level = $${params.length}`);
     }
     const whereSql = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
-    const result = await pool.query(`SELECT * FROM public.eleesa_resources ${whereSql} ORDER BY resource_id DESC`, params);
+    const result = await pool.query(
+      `SELECT * FROM public.eleesa_resources ${whereSql} ORDER BY resource_id DESC`,
+      params
+    );
     res.json({ resources: result.rows });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -2387,7 +2409,10 @@ app.post('/api/wave3/resources', async (req, res) => {
     return res.status(400).json({ message: 'title, course_code, and uploaded_by are required.' });
   }
   const role = String(uploader_role || 'student').toLowerCase();
-  const status = (role === 'lecturer' || role === 'hod' || role === 'admin') ? 'approved' : 'pending';
+  const status =
+    role === 'lecturer' || role === 'hod' || role === 'hod_admin' || role === 'admin'
+      ? 'approved'
+      : 'pending';
   try {
     const result = await pool.query(
       `INSERT INTO public.eleesa_resources
@@ -2402,7 +2427,7 @@ app.post('/api/wave3/resources', async (req, res) => {
         String(description || '').trim(),
         uploaded_by.trim(),
         role,
-        status
+        status,
       ]
     );
     res.status(201).json({ resource: result.rows[0] });
@@ -2431,7 +2456,7 @@ app.get('/api/wave3/labs', async (req, res) => {
   try {
     const [eqRes, bkRes] = await Promise.all([
       pool.query('SELECT * FROM public.eleesa_lab_equipment ORDER BY lab_name ASC, equipment_id ASC'),
-      pool.query('SELECT * FROM public.eleesa_lab_bookings ORDER BY booking_id DESC LIMIT 50')
+      pool.query('SELECT * FROM public.eleesa_lab_bookings ORDER BY booking_id DESC LIMIT 50'),
     ]);
     res.json({ equipment: eqRes.rows, bookings: bkRes.rows });
   } catch (err) {
@@ -2458,7 +2483,7 @@ app.post('/api/wave3/labs/book', async (req, res) => {
         String(index_number || '').trim(),
         booking_date.trim(),
         time_slot.trim(),
-        purpose.trim()
+        purpose.trim(),
       ]
     );
     res.status(201).json({ booking: result.rows[0] });
@@ -2494,25 +2519,37 @@ app.get('/api/wave3/projects', async (req, res) => {
 
 app.post('/api/wave3/projects', async (req, res) => {
   await ensureWave3Ready();
-  const { title, category, academic_year, student_names, supervisor_name, abstract } = req.body || {};
-  if (!title || !student_names || !supervisor_name || !abstract) {
-    return res.status(400).json({ message: 'title, student_names, supervisor_name, and abstract are required.' });
+  const {
+    title,
+    category,
+    academic_year,
+    student_names,
+    supervisor_name,
+    abstract,
+    file_url,
+    status,
+  } = req.body || {};
+
+  if (!title || !abstract) {
+    return res.status(400).json({ message: 'title and abstract are required.' });
   }
   try {
     const result = await pool.query(
       `INSERT INTO public.eleesa_projects
-       (title, category, academic_year, student_names, supervisor_name, abstract, status)
-       VALUES ($1,$2,$3,$4,$5,$6,'Proposed') RETURNING *`,
+       (title, category, academic_year, student_names, supervisor_name, abstract, file_url, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
       [
         title.trim(),
         String(category || 'Power & Smart Grid').trim(),
-        String(academic_year || '2026/2027').trim(),
-        student_names.trim(),
-        supervisor_name.trim(),
-        abstract.trim()
+        String(academic_year || '2025/2026').trim(),
+        String(student_names || 'ELEESA Research Team').trim(),
+        String(supervisor_name || 'EEE Faculty').trim(),
+        abstract.trim(),
+        String(file_url || '').trim(),
+        String(status || 'Published').trim(),
       ]
     );
-    res.status(201).json({ project: result.rows[0] });
+    res.status(201).json({ ok: true, project: result.rows[0] });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -2521,7 +2558,9 @@ app.post('/api/wave3/projects', async (req, res) => {
 app.get('/api/wave3/attachments', async (req, res) => {
   await ensureWave3Ready();
   try {
-    const result = await pool.query('SELECT * FROM public.eleesa_attachments ORDER BY attachment_id DESC');
+    const result = await pool.query(
+      'SELECT * FROM public.eleesa_attachments ORDER BY attachment_id DESC'
+    );
     res.json({ attachments: result.rows });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -2530,29 +2569,120 @@ app.get('/api/wave3/attachments', async (req, res) => {
 
 app.post('/api/wave3/attachments', async (req, res) => {
   await ensureWave3Ready();
-  const { company_name, sector, location, student_name, student_email, level, role_title, duration, supervisor_contact, logbook_summary } = req.body || {};
-  if (!company_name || !location || !student_name) {
-    return res.status(400).json({ message: 'company_name, location, and student_name are required.' });
+  const {
+    company_name,
+    sector,
+    location,
+    student_name,
+    student_email,
+    level,
+    role_title,
+    duration,
+    supervisor_contact,
+    file_url,
+    status,
+    logbook_summary,
+  } = req.body || {};
+
+  if (!company_name || !location) {
+    return res.status(400).json({ message: 'company_name and location are required.' });
   }
+
+  const cleanStudent = String(student_name || '').trim();
+  const finalStatus = String(
+    status || (cleanStudent ? 'Active Placement' : 'Open')
+  ).trim();
+
   try {
     const result = await pool.query(
       `INSERT INTO public.eleesa_attachments
-       (company_name, sector, location, student_name, student_email, level, role_title, duration, supervisor_contact, status, logbook_summary)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'Active Placement',$10) RETURNING *`,
+       (company_name, sector, location, student_name, student_email, level, role_title, duration, supervisor_contact, file_url, status, logbook_summary)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING *`,
       [
         company_name.trim(),
         String(sector || 'Power & Energy').trim(),
         location.trim(),
-        student_name.trim(),
+        cleanStudent,
         String(student_email || '').trim(),
         String(level || '300').trim(),
         String(role_title || 'Electrical Engineering Intern').trim(),
         String(duration || '8 Weeks').trim(),
         String(supervisor_contact || '').trim(),
-        String(logbook_summary || '').trim()
+        String(file_url || '').trim(),
+        finalStatus,
+        String(logbook_summary || '').trim(),
       ]
     );
-    res.status(201).json({ attachment: result.rows[0] });
+    res.status(201).json({ ok: true, attachment: result.rows[0] });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
+app.post('/api/wave3/attachments/apply', async (req, res) => {
+  await ensureWave3Ready();
+  const {
+    attachment_id,
+    company_name,
+    role_title,
+    student_name,
+    student_email,
+    level,
+    phone,
+    note,
+  } = req.body || {};
+
+  if (!student_name || (!attachment_id && !company_name)) {
+    return res.status(400).json({ message: 'Student name and internship slot are required.' });
+  }
+
+  try {
+    const slotId = parseInt(attachment_id, 10);
+    if (Number.isInteger(slotId) && slotId > 0) {
+      const updated = await pool.query(
+        `UPDATE public.eleesa_attachments
+         SET student_name = $1,
+             student_email = $2,
+             level = $3,
+             supervisor_contact = CASE
+               WHEN COALESCE(supervisor_contact, '') = '' THEN $4
+               ELSE supervisor_contact
+             END,
+             logbook_summary = CASE
+               WHEN $5 <> '' THEN CONCAT(COALESCE(logbook_summary, ''), CHR(10), 'Applicant Note (', $1, ' - ', $4, '): ', $5)
+               ELSE logbook_summary
+             END,
+             status = 'Applied'
+         WHERE attachment_id = $6
+         RETURNING *`,
+        [
+          String(student_name).trim(),
+          String(student_email || '').trim(),
+          String(level || '300').trim(),
+          String(phone || '').trim(),
+          String(note || '').trim(),
+          slotId,
+        ]
+      );
+      return res.status(200).json({ ok: true, attachment: updated.rows[0] || null });
+    }
+
+    const inserted = await pool.query(
+      `INSERT INTO public.eleesa_attachments
+       (company_name, sector, location, student_name, student_email, level, role_title, duration, supervisor_contact, status, logbook_summary)
+       VALUES ($1, 'Power & Energy', 'Ghana', $2, $3, $4, $5, '8 Weeks', $6, 'Applied', $7)
+       RETURNING *`,
+      [
+        String(company_name).trim(),
+        String(student_name).trim(),
+        String(student_email || '').trim(),
+        String(level || '300').trim(),
+        String(role_title || 'Electrical Engineering Intern').trim(),
+        String(phone || '').trim(),
+        String(note || '').trim(),
+      ]
+    );
+    return res.status(201).json({ ok: true, attachment: inserted.rows[0] });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -2560,7 +2690,7 @@ app.post('/api/wave3/attachments', async (req, res) => {
 // ==================== END WAVE 3 ====================
 
 
-// ==================== WAVE 4: NOTICES/EVENTS, KNOW YOUR PEOPLE & JIJI STORE ====================
+// ==================== WAVE 4: NOTICES/EVENTS, KNOW YOUR PEOPLE & ELEESA SHOP ====================
 let _wave4ReadyPromise = null;
 function ensureWave4Ready() {
   if (!_wave4ReadyPromise) {
@@ -2599,6 +2729,7 @@ async function initAndSeedWave4() {
         condition VARCHAR(40) NOT NULL DEFAULT 'Neatly Used',
         location VARCHAR(120) NOT NULL DEFAULT 'Tarkwa Campus',
         description TEXT NOT NULL,
+        image_data TEXT DEFAULT '',
         seller_name VARCHAR(150) NOT NULL,
         seller_contact VARCHAR(80) NOT NULL,
         seller_level VARCHAR(20) DEFAULT '300',
@@ -2630,7 +2761,7 @@ async function initAndSeedWave4() {
         ['IEEE UMaT Student Branch & GhIE Technical Seminar: Smart Grid Protection', 'IEEE / GhIE Event', 'Nov 29, 2026 • 10:00 AM', 'Engineering Auditorium, UMaT Tarkwa', 'Hands-on workshop covering 11kV/33kV feeder protection relays, SCADA telemetry, and student membership induction.', 'ELEESA Executive Council', 'executive', 34],
         ['Mandatory Level 300 & 400 Laboratory Safety & High-Voltage Briefing', 'Department Notice', 'Nov 26, 2026 • 02:00 PM', 'Power Systems & High Voltage Lab', 'All students booked for power and machines lab sessions must complete PPE inspection and interlock safety sign-off.', 'Prof. J. K. Gyimah', 'hod', 58],
         ['ELEESA Hackathon & Embedded Systems Design Challenge 2026', 'Competition', 'Dec 05, 2026 • 09:00 AM', 'Analog & Digital Electronics Lab', 'Form teams of 3 to build ESP32/STM32 industrial monitoring prototypes. Top 3 teams receive lab component grants.', 'Ing. R. Darko', 'lecturer', 41],
-        ['Semester 1 Examination Clearance & Course Registration Reminder', 'Academic Alert', 'Nov 28, 2026 • 05:00 PM', 'Departmental Noticeboard / Portal', 'Verify all registered Level 100–400 courses before the add/drop portal closes.', 'Dr. M. Asante', 'lecturer', 76]
+        ['Semester 1 Examination Clearance & Course Registration Reminder', 'Academic Alert', 'Nov 28, 2026 • 05:00 PM', 'Departmental Noticeboard / Portal', 'Verify all registered Level 100–400 courses before the add/drop portal closes.', 'Dr. M. Asante', 'lecturer', 76],
       ];
       for (const n of notices) {
         await pool.query(
@@ -2652,7 +2783,7 @@ async function initAndSeedWave4() {
         ['ESP32-S3 + Arduino Mega + 37-Sensor IoT Project Kit', 'Lab & Circuit Kits', 380.00, 'Neatly Used', 'Gold Refinery Hall, Tarkwa', 'Includes breadboard, jumper wires, ultrasonic, current sensor (ACS712), relay module, and OLED screen.', 'Daniel Boateng', '0553 419 208', '400', 'Available'],
         ['White Engineering Lab Coat + Insulated Safety Gloves', 'Safety & Apparel', 150.00, 'Brand New', 'KT Hall / Main Campus', 'Heavy-duty cotton laboratory coat (Size L) with IEC-rated electrical bench gloves.', 'Abena Osei', '0208 664 112', '200', 'Available'],
         ['Sadiku Fundamentals of Electric Circuits (6th Ed. Hardcopy)', 'Textbooks', 190.00, 'Neatly Used', 'New Site, Tarkwa', 'Clean copy with solved past tutorial sheets for EL 151 and EL 251.', 'Emmanuel Quansah', '0277 903 541', '300', 'Available'],
-        ['PCB Etching, Soldering & Proteus Simulation Tutoring', 'Student Services', 60.00, 'Service', 'Electronics Lab Wing', 'One-on-one help with schematic capture, PCB layout, and microcontroller firmware debugging.', 'Priscilla Donkor', '0541 229 874', '400', 'Available']
+        ['PCB Etching, Soldering & Proteus Simulation Tutoring', 'Student Services', 60.00, 'Service', 'Electronics Lab Wing', 'One-on-one help with schematic capture, PCB layout, and microcontroller firmware debugging.', 'Priscilla Donkor', '0541 229 874', '400', 'Available'],
       ];
       for (const it of items) {
         await pool.query(
@@ -2678,7 +2809,7 @@ async function initAndSeedWave4() {
         ['Maxwell Amoah', 'Student', 'Level 300', 'Power Systems, Embedded IoT & Full-Stack Engineering', 'maxwell.amoah@st.umat.edu.gh', '+233 540 000 300'],
         ['Kwame Mensah', 'Executive', 'ELEESA President (Level 400)', 'Smart Grid & Renewable Microgrids', 'president@eleesa-umat.org', '+233 244 812 390'],
         ['Abena Osei', 'Executive', 'ELEESA General Secretary (Level 300)', 'Telecommunications & RF Systems', 'secretary@eleesa-umat.org', '+233 208 664 112'],
-        ['Ing. Samuel Owusu-Ansah', 'Alumni', 'Class of 2022 • GRIDCo Protection Engineer', '161kV/330kV Substation Protection & SCADA', 's.owusu@gridcogh.com', '+233 243 998 410']
+        ['Ing. Samuel Owusu-Ansah', 'Alumni', 'Class of 2022 • GRIDCo Protection Engineer', '161kV/330kV Substation Protection & SCADA', 's.owusu@gridcogh.com', '+233 243 998 410'],
       ];
       for (const per of people) {
         await pool.query(
@@ -2702,7 +2833,10 @@ const ALLOWED_NOTICE_ROLES = new Set([
   'hod',
 ]);
 
+let _wave4NoticesReady = false;
 async function ensureWave4NoticeTables() {
+  if (_wave4NoticesReady) return;
+
   await pool.query(`
     CREATE TABLE IF NOT EXISTS public.eleesa_notices (
       id SERIAL PRIMARY KEY,
@@ -2718,10 +2852,51 @@ async function ensureWave4NoticeTables() {
 
   await pool.query(`
     ALTER TABLE public.eleesa_notices
+      ADD COLUMN IF NOT EXISTS id SERIAL,
+      ADD COLUMN IF NOT EXISTS content TEXT,
       ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'General',
       ADD COLUMN IF NOT EXISTS author_name TEXT NOT NULL DEFAULT 'ELEESA Secretariat',
       ADD COLUMN IF NOT EXISTS author_role TEXT NOT NULL DEFAULT 'executive',
-      ADD COLUMN IF NOT EXISTS event_date TEXT;
+      ADD COLUMN IF NOT EXISTS event_date TEXT,
+      ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
+  `);
+
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'eleesa_notices' AND column_name = 'body'
+      ) THEN
+        ALTER TABLE public.eleesa_notices ALTER COLUMN body DROP NOT NULL;
+        UPDATE public.eleesa_notices
+        SET content = COALESCE(NULLIF(content, ''), body, title)
+        WHERE content IS NULL OR content = '';
+      END IF;
+
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'eleesa_notices' AND column_name = 'posted_by'
+      ) THEN
+        ALTER TABLE public.eleesa_notices ALTER COLUMN posted_by DROP NOT NULL;
+        UPDATE public.eleesa_notices
+        SET author_name = COALESCE(NULLIF(author_name, ''), posted_by, 'ELEESA Secretariat')
+        WHERE author_name IS NULL OR author_name = '';
+      END IF;
+
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = 'public' AND table_name = 'eleesa_notices' AND column_name = 'poster_role'
+      ) THEN
+        UPDATE public.eleesa_notices
+        SET author_role = COALESCE(NULLIF(author_role, ''), poster_role, 'executive')
+        WHERE author_role IS NULL OR author_role = '';
+      END IF;
+    END $$;
+  `);
+
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS eleesa_notices_id_uidx ON public.eleesa_notices (id);
   `);
 
   await pool.query(`
@@ -2734,17 +2909,23 @@ async function ensureWave4NoticeTables() {
       UNIQUE (notice_id, user_email)
     );
   `);
+
+  _wave4NoticesReady = true;
 }
 
-// 1. Fetch all notices with live RSVP counts and attendee email arrays
+// 1. Fetch all notices with live RSVP counts, attendee emails & is_attending
 app.get('/api/wave4/notices', async (req, res) => {
   try {
+    await ensureWave4Ready();
     await ensureWave4NoticeTables();
-    const { rows } = await pool.query(`
+    const requesterEmail = String(req.query.email || '').trim().toLowerCase();
+
+    const { rows } = await pool.query(
+      `
       SELECT
         n.id,
         n.title,
-        n.content,
+        COALESCE(n.content, '') AS content,
         COALESCE(n.category, 'General') AS category,
         COALESCE(n.author_name, 'ELEESA Secretariat') AS author_name,
         COALESCE(n.author_role, 'executive') AS author_role,
@@ -2754,17 +2935,26 @@ app.get('/api/wave4/notices', async (req, res) => {
         COALESCE(
           ARRAY_AGG(LOWER(r.user_email)) FILTER (WHERE r.user_email IS NOT NULL),
           '{}'
-        ) AS rsvp_emails
+        ) AS rsvp_emails,
+        COALESCE(
+          BOOL_OR(LOWER(r.user_email) = $1) FILTER (WHERE r.user_email IS NOT NULL),
+          FALSE
+        ) AS is_attending
       FROM public.eleesa_notices n
       LEFT JOIN public.eleesa_notice_rsvps r ON r.notice_id = n.id
-      GROUP BY n.id
+      GROUP BY n.id, n.title, n.content, n.category, n.author_name, n.author_role, n.event_date, n.created_at
       ORDER BY n.created_at DESC, n.id DESC;
-    `);
+      `,
+      [requesterEmail]
+    );
 
     return res.status(200).json({ ok: true, notices: rows });
   } catch (err) {
     console.error('GET /api/wave4/notices error:', err);
-    return res.status(500).json({ ok: false, message: 'Failed to load notices.' });
+    return res.status(500).json({
+      ok: false,
+      message: `Failed to load notices: ${err.message}`,
+    });
   }
 });
 
@@ -2789,7 +2979,7 @@ app.post('/api/wave4/notices', async (req, res) => {
       });
     }
 
-    if (title.length < 4 || content.length < 10) {
+    if (title.length < 3 || content.length < 4) {
       return res.status(400).json({
         ok: false,
         message: 'Notice title and details are required.',
@@ -2810,12 +3000,16 @@ app.post('/api/wave4/notices', async (req, res) => {
       ...rows[0],
       rsvp_count: 0,
       rsvp_emails: [],
+      is_attending: false,
     };
 
     return res.status(201).json({ ok: true, notice: created });
   } catch (err) {
     console.error('POST /api/wave4/notices error:', err);
-    return res.status(500).json({ ok: false, message: 'Failed to publish notice.' });
+    return res.status(500).json({
+      ok: false,
+      message: `Failed to publish notice: ${err.message}`,
+    });
   }
 });
 
@@ -2881,17 +3075,54 @@ app.post('/api/wave4/notices/:id/rsvp', async (req, res) => {
   }
 });
 
+// 4. ELEESA Online Shop (GET & POST with product photos)
+app.get('/api/wave4/store', async (req, res) => {
+  await ensureWave4Ready();
+  try {
+    await pool.query(`
+      ALTER TABLE public.eleesa_store_items
+        ADD COLUMN IF NOT EXISTS image_data TEXT DEFAULT '';
+    `);
+    const storeRes = await pool.query(
+      'SELECT * FROM public.eleesa_store_items ORDER BY item_id DESC'
+    );
+    res.json({ ok: true, items: storeRes.rows });
+  } catch (err) {
+    res.status(500).json({ message: err.message });
+  }
+});
+
 app.post('/api/wave4/store', async (req, res) => {
   await ensureWave4Ready();
-  const { title, category, price_ghs, condition, location, description, seller_name, seller_contact, seller_level } = req.body || {};
+  const {
+    title,
+    category,
+    price_ghs,
+    condition,
+    location,
+    description,
+    image_data,
+    image_url,
+    seller_name,
+    seller_contact,
+    seller_level,
+  } = req.body || {};
+
   if (!title || !seller_name || !seller_contact) {
-    return res.status(400).json({ message: 'title, seller_name, and seller_contact are required.' });
+    return res
+      .status(400)
+      .json({ message: 'title, seller_name, and seller_contact are required.' });
   }
   try {
+    await pool.query(`
+      ALTER TABLE public.eleesa_store_items
+        ADD COLUMN IF NOT EXISTS image_data TEXT DEFAULT '';
+    `);
+    const finalImage = String(image_data || image_url || '').trim();
     const result = await pool.query(
       `INSERT INTO public.eleesa_store_items
-       (title, category, price_ghs, condition, location, description, seller_name, seller_contact, seller_level, status)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'Available') RETURNING *`,
+       (title, category, price_ghs, condition, location, description, image_data, seller_name, seller_contact, seller_level, status)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'Available') RETURNING *`,
       [
         title.trim(),
         String(category || 'Lab & Circuit Kits').trim(),
@@ -2899,12 +3130,13 @@ app.post('/api/wave4/store', async (req, res) => {
         String(condition || 'Neatly Used').trim(),
         String(location || 'Tarkwa Campus').trim(),
         String(description || '').trim(),
+        finalImage,
         seller_name.trim(),
         seller_contact.trim(),
-        String(seller_level || '300').trim()
+        String(seller_level || '300').trim(),
       ]
     );
-    res.status(201).json({ item: result.rows[0] });
+    res.status(201).json({ ok: true, item: result.rows[0] });
   } catch (err) {
     res.status(500).json({ message: err.message });
   }
@@ -2925,12 +3157,73 @@ app.patch('/api/wave4/store/:id/status', async (req, res) => {
   }
 });
 
+// 5. Know Your People — Unified Social Directory (All Roles See Uploaded Profile Photos)
 app.get('/api/wave4/people', async (req, res) => {
+  await getGridSchemaReady();
   await ensureWave4Ready();
   try {
-    const dirRes = await pool.query('SELECT * FROM public.eleesa_directory_people ORDER BY person_id ASC');
-    res.json({ people: dirRes.rows });
+    const { rows } = await pool.query(`
+      WITH all_students AS (
+        SELECT user_id, email, full_name, index_number, '100'::text AS level, specialization, hostel_encrypted, phone_encrypted
+        FROM public.level_100_students
+        UNION ALL
+        SELECT user_id, email, full_name, index_number, '200'::text AS level, specialization, hostel_encrypted, phone_encrypted
+        FROM public.level_200_students
+        UNION ALL
+        SELECT user_id, email, full_name, index_number, '300'::text AS level, specialization, hostel_encrypted, phone_encrypted
+        FROM public.level_300_students
+        UNION ALL
+        SELECT user_id, email, full_name, index_number, '400'::text AS level, specialization, hostel_encrypted, phone_encrypted
+        FROM public.level_400_students
+      )
+      SELECT
+        u.email,
+        COALESCE(NULLIF(s.full_name, ''), NULLIF(st.full_name, ''), u.full_name, 'ELEESA Member') AS full_name,
+        COALESCE(u.role, 'student') AS role,
+        COALESCE(NULLIF(s.level, ''), NULLIF(u.level::text, ''), '300') AS level,
+        COALESCE(NULLIF(s.index_number, ''), NULLIF(st.staff_id, ''), u.index_or_staff_id, '') AS index_number,
+        COALESCE(
+          NULLIF(s.specialization, ''),
+          NULLIF(st.specialization, ''),
+          'Electrical & Electronic Engineering'
+        ) AS specialization,
+        COALESCE(s.hostel_encrypted, '') AS hostel_encrypted,
+        COALESCE(st.office_location, '') AS office_location,
+        COALESCE(s.phone_encrypted, st.phone_encrypted, '') AS phone_encrypted,
+        COALESCE(NULLIF(st.academic_title, ''), '') AS academic_title,
+        COALESCE(u.avatar_data, '') AS avatar_data
+      FROM public.users u
+      LEFT JOIN all_students s ON LOWER(s.email) = LOWER(u.email)
+      LEFT JOIN public.staff_profiles st ON LOWER(st.email) = LOWER(u.email)
+      ORDER BY
+        CASE WHEN u.avatar_data IS NOT NULL AND u.avatar_data <> '' THEN 0 ELSE 1 END,
+        u.full_name ASC
+    `);
+
+    const people = rows.map((r) => {
+      const decryptedHostel = r.hostel_encrypted
+        ? decryptSensitive(r.hostel_encrypted)
+        : '';
+      const decryptedPhone = r.phone_encrypted
+        ? decryptSensitive(r.phone_encrypted)
+        : '';
+      return {
+        email: r.email,
+        full_name: r.full_name,
+        role: r.role,
+        level: r.level,
+        index_number: r.index_number,
+        specialization: r.specialization,
+        hostel: decryptedHostel || r.office_location || 'UMaT Tarkwa Campus',
+        phone: decryptedPhone,
+        academic_title: r.academic_title,
+        avatar_data: r.avatar_data,
+      };
+    });
+
+    res.json({ ok: true, people });
   } catch (err) {
+    console.error('GET /api/wave4/people error:', err);
     res.status(500).json({ message: err.message });
   }
 });
@@ -2971,7 +3264,7 @@ async function initAndSeedWave5() {
       const seeds = [
         ['Help Desk', 'Request for Official 8-Week Industrial Attachment Intro Letter', 'Need signed departmental introductory letter addressed to ECG Sekondi-Takoradi Engineering Office.', 'Maxwell Amoah', 'student', '300', 'Open'],
         ['Lab & Facility', 'Oscilloscope Probe Calibration in Electronics Lab Bench 4', 'Channel 2 attenuator probe on Bench 4 reads ~8% low at 1kHz square wave test.', 'Kwame Mensah', 'student', '400', 'In Review'],
-        ['Suggestion', 'Add Three-Phase Fault & Load Flow Quick Reference Cards', 'Helpful to have symmetrical components and per-unit conversion formulas alongside the CGPA calculator.', 'Abena Osei', 'executive', '300', 'Resolved']
+        ['Suggestion', 'Add Three-Phase Fault & Load Flow Quick Reference Cards', 'Helpful to have symmetrical components and per-unit conversion formulas alongside the CGPA calculator.', 'Abena Osei', 'executive', '300', 'Resolved'],
       ];
       for (const s of seeds) {
         await pool.query(
@@ -3014,7 +3307,7 @@ app.post('/api/wave5/feedback', async (req, res) => {
         message.trim(),
         submitted_by.trim(),
         String(sender_role || 'student').trim(),
-        String(sender_level || '300').trim()
+        String(sender_level || '300').trim(),
       ]
     );
     res.status(201).json({ ticket: result.rows[0] });
@@ -3037,7 +3330,9 @@ const activeHttpServer = app.listen(PORT, (err) => {
     .catch((dbErr) => console.error('PostgreSQL connection error:', dbErr.message));
 });
 
-if (activeHttpServer && typeof activeHttpServer.on === 'function') activeHttpServer.on('error', (err) => {
-  console.error('Server error:', err.message);
-  process.exit(1);
-});
+if (activeHttpServer && typeof activeHttpServer.on === 'function') {
+  activeHttpServer.on('error', (err) => {
+    console.error('Server error:', err.message);
+    process.exit(1);
+  });
+}
