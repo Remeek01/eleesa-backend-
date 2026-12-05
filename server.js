@@ -1,8 +1,10 @@
+const { sendTargetedNotice } = require('./service/fcmService');
 const express = require('express');
 const cors = require('cors');
 const crypto = require('crypto');
 const { Pool } = require('pg');
 const nodemailer = require('nodemailer');
+
 const seedDiagnostics = { timetableError: null, calendarError: null };
 const mailTransporter =
   process.env.EMAIL_USER && process.env.EMAIL_PASS
@@ -14,6 +16,7 @@ const mailTransporter =
         },
       })
     : null;
+
 const app = express();
 const PORT = process.env.PORT || 3000;
 const AUTH_SECRET = process.env.JWT_SECRET || 'eleesa-portal-secret-2026';
@@ -68,6 +71,7 @@ function createAuthToken(user) {
     JSON.stringify({
       user_id: user.user_id,
       full_name: user.full_name,
+      email: user.email,
       role: user.role,
       level: user.level,
       exp: Date.now() + 7 * 24 * 60 * 60 * 1000, // 7 days
@@ -573,17 +577,17 @@ app.post('/api/auth/reset-password', async (req, res) => {
 function authenticateUser(req, res, next) {
   const authHeader = req.headers['authorization'];
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    req.user = { user_id: null, full_name: 'Guest Visitor', role: 'visitor', level: null };
+    req.user = { user_id: null, full_name: 'Guest Visitor', email: '', role: 'visitor', level: null };
     return next();
   }
 
   const token = authHeader.split(' ')[1];
 
   const demoUsers = {
-    'student-token': { user_id: 3, full_name: 'Level 300 Student', role: 'student', level: 300 },
-    'executive-token': { user_id: 3, full_name: 'Maxwell Amoah (ELEESA Exec)', role: 'executive', level: 300 },
-    'lecturer-token': { user_id: 2, full_name: 'Dr. A. Mensah', role: 'lecturer', level: null },
-    'hod-token': { user_id: 1, full_name: 'Prof. K. Boateng (HOD)', role: 'hod_admin', level: null },
+    'student-token': { user_id: 3, full_name: 'Level 300 Student', email: 'student@st.umat.edu.gh', role: 'student', level: 300 },
+    'executive-token': { user_id: 3, full_name: 'Maxwell Amoah (ELEESA Exec)', email: 'maxwell.amoah@st.umat.edu.gh', role: 'executive', level: 300 },
+    'lecturer-token': { user_id: 2, full_name: 'Dr. A. Mensah', email: 'amensah@umat.edu.gh', role: 'lecturer', level: null },
+    'hod-token': { user_id: 1, full_name: 'Prof. K. Boateng (HOD)', email: 'kboateng@umat.edu.gh', role: 'hod_admin', level: null },
   };
 
   if (demoUsers[token]) {
@@ -1716,7 +1720,7 @@ app.get('/api/academic/overview', async (req, res) => {
   await seedWave2DefaultsIfEmpty();
   const level = String(req.query.level || '100').trim();
   try {
-    const seedDiagnostics = await ensureTimetableAndCalendarSeeded();
+    const diagnostics = await ensureTimetableAndCalendarSeeded();
     const [deptRes, ttRes, calRes, courseRes] = await Promise.all([
       pool.query('SELECT * FROM public.department_info ORDER BY id ASC NULLS LAST LIMIT 1'),
       pool.query(
@@ -1756,7 +1760,7 @@ app.get('/api/academic/overview', async (req, res) => {
             },
       schedule: ttRes.rows,
       calendar: calRes.rows,
-      seedDiagnostics,
+      seedDiagnostics: diagnostics,
       course_count: courseRes.rows[0]?.total || 0,
     });
   } catch (err) {
@@ -2195,7 +2199,7 @@ async function initAndSeedWave3() {
         course_code VARCHAR(30) NOT NULL,
         level VARCHAR(10) NOT NULL DEFAULT '300',
         category VARCHAR(50) NOT NULL DEFAULT 'Lecture Notes',
-        file_url TEXT NOT NULL,
+        file_url TEXT NOT NULL DEFAULT '',
         description TEXT DEFAULT '',
         uploaded_by VARCHAR(150) NOT NULL,
         uploader_role VARCHAR(30) NOT NULL DEFAULT 'student',
@@ -2423,7 +2427,7 @@ app.post('/api/wave3/resources', async (req, res) => {
         course_code.trim().toUpperCase(),
         String(level || '300').trim(),
         String(category || 'Lecture Notes').trim(),
-        String(file_url || 'https://umat.edu.gh/eee/resources/submission').trim(),
+        String(file_url || '').trim(),
         String(description || '').trim(),
         uploaded_by.trim(),
         role,
@@ -2632,56 +2636,70 @@ app.post('/api/wave3/attachments/apply', async (req, res) => {
     note,
   } = req.body || {};
 
-  if (!student_name || (!attachment_id && !company_name)) {
+  const cleanStudentName = String(student_name || '').trim();
+  const cleanStudentEmail = String(student_email || '').trim().toLowerCase();
+  const cleanPhone = String(phone || '').trim();
+  const cleanNote = String(note || '').trim();
+
+  if (!cleanStudentName || (!attachment_id && !company_name)) {
     return res.status(400).json({ message: 'Student name and internship slot are required.' });
   }
 
   try {
+    let slot = null;
     const slotId = parseInt(attachment_id, 10);
     if (Number.isInteger(slotId) && slotId > 0) {
-      const updated = await pool.query(
-        `UPDATE public.eleesa_attachments
-         SET student_name = $1,
-             student_email = $2,
-             level = $3,
-             supervisor_contact = CASE
-               WHEN COALESCE(supervisor_contact, '') = '' THEN $4
-               ELSE supervisor_contact
-             END,
-             logbook_summary = CASE
-               WHEN $5 <> '' THEN CONCAT(COALESCE(logbook_summary, ''), CHR(10), 'Applicant Note (', $1, ' - ', $4, '): ', $5)
-               ELSE logbook_summary
-             END,
-             status = 'Applied'
-         WHERE attachment_id = $6
-         RETURNING *`,
-        [
-          String(student_name).trim(),
-          String(student_email || '').trim(),
-          String(level || '300').trim(),
-          String(phone || '').trim(),
-          String(note || '').trim(),
-          slotId,
-        ]
+      const slotRes = await pool.query(
+        'SELECT * FROM public.eleesa_attachments WHERE attachment_id = $1 LIMIT 1',
+        [slotId]
       );
-      return res.status(200).json({ ok: true, attachment: updated.rows[0] || null });
+      slot = slotRes.rows[0] || null;
     }
+
+    const targetCompany = (slot?.company_name || String(company_name || '')).trim();
+    const targetRole = (slot?.role_title || String(role_title || 'Electrical Engineering Intern')).trim();
+
+    if (cleanStudentEmail) {
+      const dupCheck = await pool.query(
+        `SELECT attachment_id FROM public.eleesa_attachments
+         WHERE LOWER(student_email) = $1
+           AND LOWER(company_name) = LOWER($2)
+           AND LOWER(role_title) = LOWER($3)
+         LIMIT 1`,
+        [cleanStudentEmail, targetCompany, targetRole]
+      );
+      if (dupCheck.rows.length > 0) {
+        return res.status(409).json({
+          message: `You have already applied for ${targetRole} at ${targetCompany}.`,
+        });
+      }
+    }
+
+    const summaryParts = [];
+    if (slot?.logbook_summary) summaryParts.push(slot.logbook_summary);
+    if (cleanPhone) summaryParts.push(`Applicant Phone: ${cleanPhone}`);
+    if (cleanNote) summaryParts.push(`Interest Note: ${cleanNote}`);
 
     const inserted = await pool.query(
       `INSERT INTO public.eleesa_attachments
-       (company_name, sector, location, student_name, student_email, level, role_title, duration, supervisor_contact, status, logbook_summary)
-       VALUES ($1, 'Power & Energy', 'Ghana', $2, $3, $4, $5, '8 Weeks', $6, 'Applied', $7)
+       (company_name, sector, location, student_name, student_email, level, role_title, duration, supervisor_contact, file_url, status, logbook_summary)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'Applied', $11)
        RETURNING *`,
       [
-        String(company_name).trim(),
-        String(student_name).trim(),
-        String(student_email || '').trim(),
+        targetCompany,
+        slot?.sector || 'Power & Energy',
+        slot?.location || 'Ghana',
+        cleanStudentName,
+        cleanStudentEmail,
         String(level || '300').trim(),
-        String(role_title || 'Electrical Engineering Intern').trim(),
-        String(phone || '').trim(),
-        String(note || '').trim(),
+        targetRole,
+        slot?.duration || '8 Weeks',
+        slot?.supervisor_contact || cleanPhone,
+        slot?.file_url || '',
+        summaryParts.join('\n'),
       ]
     );
+
     return res.status(201).json({ ok: true, attachment: inserted.rows[0] });
   } catch (err) {
     res.status(500).json({ message: err.message });
@@ -2844,8 +2862,11 @@ async function ensureWave4NoticeTables() {
       content TEXT NOT NULL,
       category TEXT NOT NULL DEFAULT 'General',
       author_name TEXT NOT NULL DEFAULT 'ELEESA Secretariat',
+      author_email TEXT NOT NULL DEFAULT '',
       author_role TEXT NOT NULL DEFAULT 'executive',
       event_date TEXT,
+      image_url TEXT,
+      target_audience TEXT NOT NULL DEFAULT 'all_users',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
   `);
@@ -2856,8 +2877,11 @@ async function ensureWave4NoticeTables() {
       ADD COLUMN IF NOT EXISTS content TEXT,
       ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT 'General',
       ADD COLUMN IF NOT EXISTS author_name TEXT NOT NULL DEFAULT 'ELEESA Secretariat',
+      ADD COLUMN IF NOT EXISTS author_email TEXT NOT NULL DEFAULT '',
       ADD COLUMN IF NOT EXISTS author_role TEXT NOT NULL DEFAULT 'executive',
       ADD COLUMN IF NOT EXISTS event_date TEXT,
+      ADD COLUMN IF NOT EXISTS image_url TEXT,
+      ADD COLUMN IF NOT EXISTS target_audience TEXT NOT NULL DEFAULT 'all_users',
       ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW();
   `);
 
@@ -2913,6 +2937,16 @@ async function ensureWave4NoticeTables() {
   _wave4NoticesReady = true;
 }
 
+function canModifyNotice(roleRaw, requesterEmailRaw, ownerEmailRaw) {
+  const role = (roleRaw || '').toString().toLowerCase().trim();
+  const email = (requesterEmailRaw || '').toString().toLowerCase().trim();
+  const owner = (ownerEmailRaw || '').toString().toLowerCase().trim();
+  const isHod = role === 'hod' || role === 'hod_admin' || role === 'hodadmin';
+  if (isHod) return true;
+  if (owner && email && email === owner) return true;
+  return !owner && ALLOWED_NOTICE_ROLES.has(role);
+}
+
 // 1. Fetch all notices with live RSVP counts, attendee emails & is_attending
 app.get('/api/wave4/notices', async (req, res) => {
   try {
@@ -2928,8 +2962,11 @@ app.get('/api/wave4/notices', async (req, res) => {
         COALESCE(n.content, '') AS content,
         COALESCE(n.category, 'General') AS category,
         COALESCE(n.author_name, 'ELEESA Secretariat') AS author_name,
+        COALESCE(n.author_email, '') AS author_email,
         COALESCE(n.author_role, 'executive') AS author_role,
         n.event_date,
+        n.image_url,
+        COALESCE(n.target_audience, 'all_users') AS target_audience,
         n.created_at,
         COUNT(r.id)::int AS rsvp_count,
         COALESCE(
@@ -2942,7 +2979,9 @@ app.get('/api/wave4/notices', async (req, res) => {
         ) AS is_attending
       FROM public.eleesa_notices n
       LEFT JOIN public.eleesa_notice_rsvps r ON r.notice_id = n.id
-      GROUP BY n.id, n.title, n.content, n.category, n.author_name, n.author_role, n.event_date, n.created_at
+      GROUP BY
+        n.id, n.title, n.content, n.category, n.author_name, n.author_email,
+        n.author_role, n.event_date, n.image_url, n.target_audience, n.created_at
       ORDER BY n.created_at DESC, n.id DESC;
       `,
       [requesterEmail]
@@ -2969,8 +3008,16 @@ app.post('/api/wave4/notices', async (req, res) => {
     const authorName = (req.body.author_name || req.body.posted_by || 'ELEESA Secretariat')
       .toString()
       .trim();
-    const authorRole = (req.body.author_role || '').toString().trim().toLowerCase();
+    const authorEmail = (req.body.author_email || req.body.user_email || req.user?.email || '')
+      .toString()
+      .trim()
+      .toLowerCase();
+    const authorRole = (req.body.author_role || req.user?.role || '')
+      .toString()
+      .trim()
+      .toLowerCase();
     const eventDate = req.body.event_date ? req.body.event_date.toString().trim() : null;
+    const imageUrl = req.body.image_url ? req.body.image_url.toString().trim() : null;
 
     if (!ALLOWED_NOTICE_ROLES.has(authorRole)) {
       return res.status(403).json({
@@ -2986,14 +3033,32 @@ app.post('/api/wave4/notices', async (req, res) => {
       });
     }
 
+    const targetAudience = (
+      req.body?.target_audience ||
+      req.body?.targetAudience ||
+      'all_users'
+    )
+      .toString()
+      .trim();
+
     const { rows } = await pool.query(
       `
       INSERT INTO public.eleesa_notices
-        (title, content, category, author_name, author_role, event_date)
-      VALUES ($1, $2, $3, $4, $5, $6)
-      RETURNING id, title, content, category, author_name, author_role, event_date, created_at;
+        (title, content, category, author_name, author_email, author_role, event_date, image_url, target_audience)
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+      RETURNING id, title, content, category, author_name, author_email, author_role, event_date, image_url, target_audience, created_at;
       `,
-      [title, content, category, authorName, authorRole, eventDate || null]
+      [
+        title,
+        content,
+        category,
+        authorName,
+        authorEmail,
+        authorRole,
+        eventDate || null,
+        imageUrl || null,
+        targetAudience,
+      ]
     );
 
     const created = {
@@ -3003,6 +3068,16 @@ app.post('/api/wave4/notices', async (req, res) => {
       is_attending: false,
     };
 
+    sendTargetedNotice({
+      title,
+      body: content,
+      category,
+      targetAudience,
+      noticeId: created.id,
+    })
+      .then((msgId) => console.log(`FCM broadcast sent to [${targetAudience}]: ${msgId}`))
+      .catch((err) => console.error('FCM broadcast error:', err.message));
+
     return res.status(201).json({ ok: true, notice: created });
   } catch (err) {
     console.error('POST /api/wave4/notices error:', err);
@@ -3010,6 +3085,91 @@ app.post('/api/wave4/notices', async (req, res) => {
       ok: false,
       message: `Failed to publish notice: ${err.message}`,
     });
+  }
+});
+
+app.put('/api/wave4/notices/:id', async (req, res) => {
+  try {
+    await ensureWave4NoticeTables();
+    const { title, content, category, event_date, image_url, user_email, user_role } = req.body || {};
+    const cleanTitle = (title || '').toString().trim();
+    const cleanContent = (content || '').toString().trim();
+    const cleanCategory = (category || 'General').toString().trim();
+
+    if (cleanTitle.length < 3 || cleanContent.length < 4) {
+      return res.status(400).json({ ok: false, message: 'Notice title and details are required.' });
+    }
+
+    const { rows: existing } = await pool.query(
+      'SELECT * FROM public.eleesa_notices WHERE id = $1',
+      [req.params.id]
+    );
+    if (!existing.length) {
+      return res.status(404).json({ ok: false, message: 'Notice not found.' });
+    }
+
+    if (!canModifyNotice(user_role || req.user?.role, user_email || req.user?.email, existing[0].author_email)) {
+      return res.status(403).json({ ok: false, message: 'Only the author or HoD can edit this notice.' });
+    }
+
+    const { rows } = await pool.query(
+      `UPDATE public.eleesa_notices
+       SET title = $1, content = $2, category = $3, event_date = $4, image_url = $5
+       WHERE id = $6
+       RETURNING *`,
+      [
+        cleanTitle,
+        cleanContent,
+        cleanCategory,
+        event_date ? String(event_date).trim() : null,
+        image_url ?? existing[0].image_url ?? null,
+        req.params.id,
+      ]
+    );
+
+    const requesterEmail = String(user_email || req.user?.email || '').trim().toLowerCase();
+    const rsvpStats = await pool.query(
+      `SELECT
+         COUNT(*)::int AS rsvp_count,
+         COALESCE(BOOL_OR(LOWER(user_email) = $2), FALSE) AS is_attending
+       FROM public.eleesa_notice_rsvps
+       WHERE notice_id = $1`,
+      [req.params.id, requesterEmail]
+    );
+
+    return res.json({
+      ok: true,
+      notice: {
+        ...rows[0],
+        rsvp_count: rsvpStats.rows[0]?.rsvp_count ?? 0,
+        is_attending: rsvpStats.rows[0]?.is_attending ?? false,
+      },
+    });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+app.delete('/api/wave4/notices/:id', async (req, res) => {
+  try {
+    await ensureWave4NoticeTables();
+    const { user_email, user_role } = req.body || {};
+    const { rows: existing } = await pool.query(
+      'SELECT id, author_email FROM public.eleesa_notices WHERE id = $1',
+      [req.params.id]
+    );
+    if (!existing.length) {
+      return res.status(404).json({ ok: false, message: 'Notice not found.' });
+    }
+
+    if (!canModifyNotice(user_role || req.user?.role, user_email || req.user?.email, existing[0].author_email)) {
+      return res.status(403).json({ ok: false, message: 'Only the author or HoD can delete this notice.' });
+    }
+
+    await pool.query('DELETE FROM public.eleesa_notices WHERE id = $1', [req.params.id]);
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
   }
 });
 
@@ -3316,7 +3476,726 @@ app.post('/api/wave5/feedback', async (req, res) => {
   }
 });
 // ==================== END WAVE 5 ====================
+// ==================== UNIVERSAL EDIT & DELETE ROUTES (STUDENTS, LECTURERS & HOD) ====================
+function canManageRecord({ requesterEmail, requesterName, requesterRole, ownerEmail, ownerName }) {
+  const role = String(requesterRole || '').toLowerCase().trim();
+  if (role === 'hod' || role === 'hod_admin' || role === 'hodadmin' || role === 'admin') {
+    return true;
+  }
+  const reqEmail = String(requesterEmail || '').toLowerCase().trim();
+  const ownEmail = String(ownerEmail || '').toLowerCase().trim();
+  if (reqEmail && ownEmail && reqEmail === ownEmail) {
+    return true;
+  }
+  const reqName = String(requesterName || '').toLowerCase().trim();
+  const ownName = String(ownerName || '').toLowerCase().trim();
+  if (!ownEmail && reqName && ownName && reqName === ownName) {
+    return true;
+  }
+  return false;
+}
 
+// --- Wave 3: Resources Edit & Delete ---
+app.put('/api/wave3/resources/:id', async (req, res) => {
+  await ensureWave3Ready();
+  const id = parseInt(req.params.id, 10);
+  const {
+    title,
+    course_code,
+    level,
+    category,
+    file_url,
+    description,
+    user_email,
+    user_name,
+    user_role,
+  } = req.body || {};
+
+  try {
+    await pool.query(`ALTER TABLE public.eleesa_resources ADD COLUMN IF NOT EXISTS uploader_email TEXT DEFAULT '';`);
+    const existing = await pool.query('SELECT * FROM public.eleesa_resources WHERE resource_id = $1', [id]);
+    if (!existing.rows.length) {
+      return res.status(404).json({ ok: false, message: 'Resource not found.' });
+    }
+    const row = existing.rows[0];
+    if (!canManageRecord({
+      requesterEmail: user_email,
+      requesterName: user_name,
+      requesterRole: user_role,
+      ownerEmail: row.uploader_email,
+      ownerName: row.uploaded_by,
+    })) {
+      return res.status(403).json({ ok: false, message: 'Only the uploader or HoD can edit this resource.' });
+    }
+
+    const updated = await pool.query(
+      `UPDATE public.eleesa_resources
+       SET title = COALESCE(NULLIF($1, ''), title),
+           course_code = COALESCE(NULLIF($2, ''), course_code),
+           level = COALESCE(NULLIF($3, ''), level),
+           category = COALESCE(NULLIF($4, ''), category),
+           file_url = COALESCE($5, file_url),
+           description = COALESCE($6, description)
+       WHERE resource_id = $7
+       RETURNING *`,
+      [
+        String(title || '').trim(),
+        String(course_code || '').trim().toUpperCase(),
+        String(level || '').trim(),
+        String(category || '').trim(),
+        file_url !== undefined ? String(file_url).trim() : null,
+        description !== undefined ? String(description).trim() : null,
+        id,
+      ]
+    );
+    return res.json({ ok: true, resource: updated.rows[0] });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+app.delete('/api/wave3/resources/:id', async (req, res) => {
+  await ensureWave3Ready();
+  const id = parseInt(req.params.id, 10);
+  const { user_email, user_name, user_role } = req.body || {};
+  try {
+    await pool.query(`ALTER TABLE public.eleesa_resources ADD COLUMN IF NOT EXISTS uploader_email TEXT DEFAULT '';`);
+    const existing = await pool.query('SELECT * FROM public.eleesa_resources WHERE resource_id = $1', [id]);
+    if (!existing.rows.length) {
+      return res.status(404).json({ ok: false, message: 'Resource not found.' });
+    }
+    const row = existing.rows[0];
+    if (!canManageRecord({
+      requesterEmail: user_email,
+      requesterName: user_name,
+      requesterRole: user_role,
+      ownerEmail: row.uploader_email,
+      ownerName: row.uploaded_by,
+    })) {
+      return res.status(403).json({ ok: false, message: 'Only the uploader or HoD can delete this resource.' });
+    }
+    await pool.query('DELETE FROM public.eleesa_resources WHERE resource_id = $1', [id]);
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+// --- Wave 3: Lab Bookings Edit & Delete ---
+app.put('/api/wave3/labs/bookings/:id', async (req, res) => {
+  await ensureWave3Ready();
+  const id = parseInt(req.params.id, 10);
+  const {
+    lab_name,
+    equipment_name,
+    booking_date,
+    time_slot,
+    purpose,
+    user_email,
+    user_name,
+    user_role,
+  } = req.body || {};
+
+  try {
+    const existing = await pool.query('SELECT * FROM public.eleesa_lab_bookings WHERE booking_id = $1', [id]);
+    if (!existing.rows.length) {
+      return res.status(404).json({ ok: false, message: 'Lab booking not found.' });
+    }
+    const row = existing.rows[0];
+    if (!canManageRecord({
+      requesterEmail: user_email,
+      requesterName: user_name,
+      requesterRole: user_role,
+      ownerEmail: row.student_email,
+      ownerName: row.student_name,
+    })) {
+      return res.status(403).json({ ok: false, message: 'Only the student who booked or HoD can edit this booking.' });
+    }
+
+    const updated = await pool.query(
+      `UPDATE public.eleesa_lab_bookings
+       SET lab_name = COALESCE(NULLIF($1, ''), lab_name),
+           equipment_name = COALESCE(NULLIF($2, ''), equipment_name),
+           booking_date = COALESCE(NULLIF($3, ''), booking_date),
+           time_slot = COALESCE(NULLIF($4, ''), time_slot),
+           purpose = COALESCE(NULLIF($5, ''), purpose)
+       WHERE booking_id = $6
+       RETURNING *`,
+      [
+        String(lab_name || '').trim(),
+        String(equipment_name || '').trim(),
+        String(booking_date || '').trim(),
+        String(time_slot || '').trim(),
+        String(purpose || '').trim(),
+        id,
+      ]
+    );
+    return res.json({ ok: true, booking: updated.rows[0] });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+app.delete('/api/wave3/labs/bookings/:id', async (req, res) => {
+  await ensureWave3Ready();
+  const id = parseInt(req.params.id, 10);
+  const { user_email, user_name, user_role } = req.body || {};
+  try {
+    const existing = await pool.query('SELECT * FROM public.eleesa_lab_bookings WHERE booking_id = $1', [id]);
+    if (!existing.rows.length) {
+      return res.status(404).json({ ok: false, message: 'Lab booking not found.' });
+    }
+    const row = existing.rows[0];
+    if (!canManageRecord({
+      requesterEmail: user_email,
+      requesterName: user_name,
+      requesterRole: user_role,
+      ownerEmail: row.student_email,
+      ownerName: row.student_name,
+    })) {
+      return res.status(403).json({ ok: false, message: 'Only the student who booked or HoD can delete this booking.' });
+    }
+    await pool.query('DELETE FROM public.eleesa_lab_bookings WHERE booking_id = $1', [id]);
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+// --- Wave 3: Projects Edit & Delete ---
+app.put('/api/wave3/projects/:id', async (req, res) => {
+  await ensureWave3Ready();
+  const id = parseInt(req.params.id, 10);
+  const {
+    title,
+    category,
+    academic_year,
+    student_names,
+    supervisor_name,
+    abstract,
+    file_url,
+    user_email,
+    user_name,
+    user_role,
+  } = req.body || {};
+
+  try {
+    await pool.query(`ALTER TABLE public.eleesa_projects ADD COLUMN IF NOT EXISTS uploaded_by_email TEXT DEFAULT '';`);
+    const existing = await pool.query('SELECT * FROM public.eleesa_projects WHERE project_id = $1', [id]);
+    if (!existing.rows.length) {
+      return res.status(404).json({ ok: false, message: 'Project not found.' });
+    }
+    const row = existing.rows[0];
+    const isAuthorMatch =
+      canManageRecord({
+        requesterEmail: user_email,
+        requesterName: user_name,
+        requesterRole: user_role,
+        ownerEmail: row.uploaded_by_email,
+        ownerName: row.supervisor_name,
+      }) ||
+      (user_name &&
+        String(row.student_names || '').toLowerCase().includes(String(user_name).toLowerCase().trim()));
+
+    if (!isAuthorMatch) {
+      return res.status(403).json({ ok: false, message: 'Only the uploader, supervisor, or HoD can edit this project.' });
+    }
+
+    const updated = await pool.query(
+      `UPDATE public.eleesa_projects
+       SET title = COALESCE(NULLIF($1, ''), title),
+           category = COALESCE(NULLIF($2, ''), category),
+           academic_year = COALESCE(NULLIF($3, ''), academic_year),
+           student_names = COALESCE(NULLIF($4, ''), student_names),
+           supervisor_name = COALESCE(NULLIF($5, ''), supervisor_name),
+           abstract = COALESCE(NULLIF($6, ''), abstract),
+           file_url = COALESCE($7, file_url)
+       WHERE project_id = $8
+       RETURNING *`,
+      [
+        String(title || '').trim(),
+        String(category || '').trim(),
+        String(academic_year || '').trim(),
+        String(student_names || '').trim(),
+        String(supervisor_name || '').trim(),
+        String(abstract || '').trim(),
+        file_url !== undefined ? String(file_url).trim() : null,
+        id,
+      ]
+    );
+    return res.json({ ok: true, project: updated.rows[0] });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+app.delete('/api/wave3/projects/:id', async (req, res) => {
+  await ensureWave3Ready();
+  const id = parseInt(req.params.id, 10);
+  const { user_email, user_name, user_role } = req.body || {};
+  try {
+    await pool.query(`ALTER TABLE public.eleesa_projects ADD COLUMN IF NOT EXISTS uploaded_by_email TEXT DEFAULT '';`);
+    const existing = await pool.query('SELECT * FROM public.eleesa_projects WHERE project_id = $1', [id]);
+    if (!existing.rows.length) {
+      return res.status(404).json({ ok: false, message: 'Project not found.' });
+    }
+    const row = existing.rows[0];
+    const isAuthorMatch =
+      canManageRecord({
+        requesterEmail: user_email,
+        requesterName: user_name,
+        requesterRole: user_role,
+        ownerEmail: row.uploaded_by_email,
+        ownerName: row.supervisor_name,
+      }) ||
+      (user_name &&
+        String(row.student_names || '').toLowerCase().includes(String(user_name).toLowerCase().trim()));
+
+    if (!isAuthorMatch) {
+      return res.status(403).json({ ok: false, message: 'Only the uploader, supervisor, or HoD can delete this project.' });
+    }
+    await pool.query('DELETE FROM public.eleesa_projects WHERE project_id = $1', [id]);
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+// --- Wave 3: Internships / Attachments Edit & Delete ---
+app.put('/api/wave3/attachments/:id', async (req, res) => {
+  await ensureWave3Ready();
+  const id = parseInt(req.params.id, 10);
+  const {
+    company_name,
+    sector,
+    location,
+    role_title,
+    duration,
+    supervisor_contact,
+    file_url,
+    logbook_summary,
+    user_email,
+    user_name,
+    user_role,
+  } = req.body || {};
+
+  try {
+    await pool.query(`
+      ALTER TABLE public.eleesa_attachments
+        ADD COLUMN IF NOT EXISTS posted_by_email TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS posted_by_name TEXT DEFAULT '';
+    `);
+    const existing = await pool.query('SELECT * FROM public.eleesa_attachments WHERE attachment_id = $1', [id]);
+    if (!existing.rows.length) {
+      return res.status(404).json({ ok: false, message: 'Internship record not found.' });
+    }
+    const row = existing.rows[0];
+    const allowed =
+      canManageRecord({
+        requesterEmail: user_email,
+        requesterName: user_name,
+        requesterRole: user_role,
+        ownerEmail: row.student_email || row.posted_by_email,
+        ownerName: row.student_name || row.posted_by_name,
+      }) ||
+      ['lecturer', 'hod_admin', 'hod'].includes(String(user_role || '').toLowerCase().trim());
+
+    if (!allowed) {
+      return res.status(403).json({ ok: false, message: 'Unauthorized to edit this internship entry.' });
+    }
+
+    const updated = await pool.query(
+      `UPDATE public.eleesa_attachments
+       SET company_name = COALESCE(NULLIF($1, ''), company_name),
+           sector = COALESCE(NULLIF($2, ''), sector),
+           location = COALESCE(NULLIF($3, ''), location),
+           role_title = COALESCE(NULLIF($4, ''), role_title),
+           duration = COALESCE(NULLIF($5, ''), duration),
+           supervisor_contact = COALESCE($6, supervisor_contact),
+           file_url = COALESCE($7, file_url),
+           logbook_summary = COALESCE($8, logbook_summary)
+       WHERE attachment_id = $9
+       RETURNING *`,
+      [
+        String(company_name || '').trim(),
+        String(sector || '').trim(),
+        String(location || '').trim(),
+        String(role_title || '').trim(),
+        String(duration || '').trim(),
+        supervisor_contact !== undefined ? String(supervisor_contact).trim() : null,
+        file_url !== undefined ? String(file_url).trim() : null,
+        logbook_summary !== undefined ? String(logbook_summary).trim() : null,
+        id,
+      ]
+    );
+    return res.json({ ok: true, attachment: updated.rows[0] });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+app.delete('/api/wave3/attachments/:id', async (req, res) => {
+  await ensureWave3Ready();
+  const id = parseInt(req.params.id, 10);
+  const { user_email, user_name, user_role } = req.body || {};
+  try {
+    await pool.query(`
+      ALTER TABLE public.eleesa_attachments
+        ADD COLUMN IF NOT EXISTS posted_by_email TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS posted_by_name TEXT DEFAULT '';
+    `);
+    const existing = await pool.query('SELECT * FROM public.eleesa_attachments WHERE attachment_id = $1', [id]);
+    if (!existing.rows.length) {
+      return res.status(404).json({ ok: false, message: 'Internship record not found.' });
+    }
+    const row = existing.rows[0];
+    const allowed =
+      canManageRecord({
+        requesterEmail: user_email,
+        requesterName: user_name,
+        requesterRole: user_role,
+        ownerEmail: row.student_email || row.posted_by_email,
+        ownerName: row.student_name || row.posted_by_name,
+      }) ||
+      ['lecturer', 'hod_admin', 'hod'].includes(String(user_role || '').toLowerCase().trim());
+
+    if (!allowed) {
+      return res.status(403).json({ ok: false, message: 'Unauthorized to delete this internship entry.' });
+    }
+    await pool.query('DELETE FROM public.eleesa_attachments WHERE attachment_id = $1', [id]);
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+// --- Wave 4: Online Shop Edit & Delete ---
+app.put('/api/wave4/store/:id', async (req, res) => {
+  await ensureWave4Ready();
+  const id = parseInt(req.params.id, 10);
+  const {
+    title,
+    category,
+    price_ghs,
+    condition,
+    location,
+    description,
+    image_data,
+    image_url,
+    seller_contact,
+    status,
+    user_email,
+    user_name,
+    user_role,
+  } = req.body || {};
+
+  try {
+    await pool.query(`
+      ALTER TABLE public.eleesa_store_items
+        ADD COLUMN IF NOT EXISTS image_data TEXT DEFAULT '',
+        ADD COLUMN IF NOT EXISTS seller_email TEXT DEFAULT '';
+    `);
+    const existing = await pool.query('SELECT * FROM public.eleesa_store_items WHERE item_id = $1', [id]);
+    if (!existing.rows.length) {
+      return res.status(404).json({ ok: false, message: 'Store item not found.' });
+    }
+    const row = existing.rows[0];
+    if (!canManageRecord({
+      requesterEmail: user_email,
+      requesterName: user_name,
+      requesterRole: user_role,
+      ownerEmail: row.seller_email,
+      ownerName: row.seller_name,
+    })) {
+      return res.status(403).json({ ok: false, message: 'Only the seller or HoD can edit this listing.' });
+    }
+
+    const nextImage = image_data !== undefined ? String(image_data).trim() : (image_url !== undefined ? String(image_url).trim() : null);
+    const updated = await pool.query(
+      `UPDATE public.eleesa_store_items
+       SET title = COALESCE(NULLIF($1, ''), title),
+           category = COALESCE(NULLIF($2, ''), category),
+           price_ghs = COALESCE($3, price_ghs),
+           condition = COALESCE(NULLIF($4, ''), condition),
+           location = COALESCE(NULLIF($5, ''), location),
+           description = COALESCE(NULLIF($6, ''), description),
+           image_data = COALESCE($7, image_data),
+           seller_contact = COALESCE(NULLIF($8, ''), seller_contact),
+           status = COALESCE(NULLIF($9, ''), status)
+       WHERE item_id = $10
+       RETURNING *, item_id AS id`,
+      [
+        String(title || '').trim(),
+        String(category || '').trim(),
+        price_ghs !== undefined && price_ghs !== '' ? Number(price_ghs) : null,
+        String(condition || '').trim(),
+        String(location || '').trim(),
+        String(description || '').trim(),
+        nextImage,
+        String(seller_contact || '').trim(),
+        String(status || '').trim(),
+        id,
+      ]
+    );
+    return res.json({ ok: true, item: updated.rows[0] });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+app.delete('/api/wave4/store/:id', async (req, res) => {
+  await ensureWave4Ready();
+  const id = parseInt(req.params.id, 10);
+  const { user_email, user_name, user_role } = req.body || {};
+  try {
+    await pool.query(`ALTER TABLE public.eleesa_store_items ADD COLUMN IF NOT EXISTS seller_email TEXT DEFAULT '';`);
+    const existing = await pool.query('SELECT * FROM public.eleesa_store_items WHERE item_id = $1', [id]);
+    if (!existing.rows.length) {
+      return res.status(404).json({ ok: false, message: 'Store item not found.' });
+    }
+    const row = existing.rows[0];
+    if (!canManageRecord({
+      requesterEmail: user_email,
+      requesterName: user_name,
+      requesterRole: user_role,
+      ownerEmail: row.seller_email,
+      ownerName: row.seller_name,
+    })) {
+      return res.status(403).json({ ok: false, message: 'Only the seller or HoD can delete this listing.' });
+    }
+    await pool.query('DELETE FROM public.eleesa_store_items WHERE item_id = $1', [id]);
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+// --- Wave 5: Feedback / Help Desk Edit & Delete ---
+app.put('/api/wave5/feedback/:id', async (req, res) => {
+  await ensureWave5Ready();
+  const id = parseInt(req.params.id, 10);
+  const { category, subject, message, status, user_email, user_name, user_role } = req.body || {};
+  try {
+    await pool.query(`ALTER TABLE public.eleesa_feedback_tickets ADD COLUMN IF NOT EXISTS submitter_email TEXT DEFAULT '';`);
+    const existing = await pool.query('SELECT * FROM public.eleesa_feedback_tickets WHERE ticket_id = $1', [id]);
+    if (!existing.rows.length) {
+      return res.status(404).json({ ok: false, message: 'Ticket not found.' });
+    }
+    const row = existing.rows[0];
+    if (!canManageRecord({
+      requesterEmail: user_email,
+      requesterName: user_name,
+      requesterRole: user_role,
+      ownerEmail: row.submitter_email,
+      ownerName: row.submitted_by,
+    })) {
+      return res.status(403).json({ ok: false, message: 'Only the sender or HoD can edit this ticket.' });
+    }
+    const updated = await pool.query(
+      `UPDATE public.eleesa_feedback_tickets
+       SET category = COALESCE(NULLIF($1, ''), category),
+           subject = COALESCE(NULLIF($2, ''), subject),
+           message = COALESCE(NULLIF($3, ''), message),
+           status = COALESCE(NULLIF($4, ''), status)
+       WHERE ticket_id = $5
+       RETURNING *`,
+      [
+        String(category || '').trim(),
+        String(subject || '').trim(),
+        String(message || '').trim(),
+        String(status || '').trim(),
+        id,
+      ]
+    );
+    return res.json({ ok: true, ticket: updated.rows[0] });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+app.delete('/api/wave5/feedback/:id', async (req, res) => {
+  await ensureWave5Ready();
+  const id = parseInt(req.params.id, 10);
+  const { user_email, user_name, user_role } = req.body || {};
+  try {
+    await pool.query(`ALTER TABLE public.eleesa_feedback_tickets ADD COLUMN IF NOT EXISTS submitter_email TEXT DEFAULT '';`);
+    const existing = await pool.query('SELECT * FROM public.eleesa_feedback_tickets WHERE ticket_id = $1', [id]);
+    if (!existing.rows.length) {
+      return res.status(404).json({ ok: false, message: 'Ticket not found.' });
+    }
+    const row = existing.rows[0];
+    if (!canManageRecord({
+      requesterEmail: user_email,
+      requesterName: user_name,
+      requesterRole: user_role,
+      ownerEmail: row.submitter_email,
+      ownerName: row.submitted_by,
+    })) {
+      return res.status(403).json({ ok: false, message: 'Only the sender or HoD can delete this ticket.' });
+    }
+    await pool.query('DELETE FROM public.eleesa_feedback_tickets WHERE ticket_id = $1', [id]);
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ ok: false, message: err.message });
+  }
+});
+
+// --- Academic Hub: Course Delete, Timetable Edit/Delete, Calendar Edit/Delete ---
+app.delete('/api/academic/courses/:code', async (req, res) => {
+  await ensureWave2Ready();
+  const code = decodeURIComponent(req.params.code || '').trim().toUpperCase();
+  const { requester_email } = req.body || {};
+  try {
+    const u = await pool.query(
+      'SELECT role, email FROM public.users WHERE LOWER(email) = $1',
+      [String(requester_email || '').trim().toLowerCase()]
+    );
+    if (!u.rows.length || !['lecturer', 'hod_admin'].includes(u.rows[0].role)) {
+      return res.status(403).json({ message: 'Only Lecturers and HoD can delete courses.' });
+    }
+    const existing = await pool.query('SELECT * FROM public.eleesa_courses WHERE UPPER(course_code) = $1', [code]);
+    if (!existing.rows.length) {
+      return res.status(404).json({ message: 'Course not found.' });
+    }
+    if (
+      u.rows[0].role !== 'hod_admin' &&
+      String(existing.rows[0].lecturer_email || '').toLowerCase() !== u.rows[0].email.toLowerCase()
+    ) {
+      return res.status(403).json({ message: 'Only the assigned lecturer or HoD can delete this course.' });
+    }
+    await pool.query('DELETE FROM public.eleesa_courses WHERE UPPER(course_code) = $1', [code]);
+    return res.json({ ok: true, message: `Course ${code} removed.` });
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+});
+
+app.put('/api/academic/timetable/:id', async (req, res) => {
+  await ensureWave2Ready();
+  const id = parseInt(req.params.id, 10);
+  const {
+    requester_email,
+    entry_type,
+    level,
+    day_or_date,
+    time_slot,
+    course_code,
+    course_title,
+    venue,
+    lecturer_or_invigilator,
+  } = req.body || {};
+  try {
+    const u = await pool.query(
+      'SELECT role FROM public.users WHERE LOWER(email) = $1',
+      [String(requester_email || '').trim().toLowerCase()]
+    );
+    if (!u.rows.length || !['lecturer', 'hod_admin'].includes(u.rows[0].role)) {
+      return res.status(403).json({ message: 'Only Lecturers and HoD can edit timetable slots.' });
+    }
+    const updated = await pool.query(
+      `UPDATE public.eleesa_timetables
+       SET entry_type = COALESCE(NULLIF($1, ''), entry_type),
+           level = COALESCE(NULLIF($2, ''), level),
+           day_or_date = COALESCE(NULLIF($3, ''), day_or_date),
+           time_slot = COALESCE(NULLIF($4, ''), time_slot),
+           course_code = COALESCE(NULLIF($5, ''), course_code),
+           course_title = COALESCE(NULLIF($6, ''), course_title),
+           venue = COALESCE(NULLIF($7, ''), venue),
+           lecturer_or_invigilator = COALESCE(NULLIF($8, ''), lecturer_or_invigilator)
+       WHERE entry_id = $9
+       RETURNING *`,
+      [
+        String(entry_type || '').trim(),
+        String(level || '').trim(),
+        String(day_or_date || '').trim(),
+        String(time_slot || '').trim(),
+        String(course_code || '').trim().toUpperCase(),
+        String(course_title || '').trim(),
+        String(venue || '').trim(),
+        String(lecturer_or_invigilator || '').trim(),
+        id,
+      ]
+    );
+    return res.json({ ok: true, entry: updated.rows[0] || null });
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+});
+
+app.delete('/api/academic/timetable/:id', async (req, res) => {
+  await ensureWave2Ready();
+  const id = parseInt(req.params.id, 10);
+  const { requester_email } = req.body || {};
+  try {
+    const u = await pool.query(
+      'SELECT role FROM public.users WHERE LOWER(email) = $1',
+      [String(requester_email || '').trim().toLowerCase()]
+    );
+    if (!u.rows.length || !['lecturer', 'hod_admin'].includes(u.rows[0].role)) {
+      return res.status(403).json({ message: 'Only Lecturers and HoD can delete timetable slots.' });
+    }
+    await pool.query('DELETE FROM public.eleesa_timetables WHERE entry_id = $1', [id]);
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+});
+
+app.put('/api/academic/calendar/:id', async (req, res) => {
+  await ensureWave2Ready();
+  const id = parseInt(req.params.id, 10);
+  const { requester_email, title, category, event_date, target_level, description } = req.body || {};
+  try {
+    const u = await pool.query(
+      'SELECT role FROM public.users WHERE LOWER(email) = $1',
+      [String(requester_email || '').trim().toLowerCase()]
+    );
+    if (!u.rows.length || u.rows[0].role !== 'hod_admin') {
+      return res.status(403).json({ message: 'Only the HoD can edit calendar milestones.' });
+    }
+    const updated = await pool.query(
+      `UPDATE public.academic_calendar
+       SET title = COALESCE(NULLIF($1, ''), title),
+           category = COALESCE(NULLIF($2, ''), category),
+           event_date = COALESCE(NULLIF($3, ''), event_date),
+           target_level = COALESCE(NULLIF($4, ''), target_level),
+           description = COALESCE($5, description)
+       WHERE event_id = $6
+       RETURNING *`,
+      [
+        String(title || '').trim(),
+        String(category || '').trim(),
+        String(event_date || '').trim(),
+        String(target_level || '').trim(),
+        description !== undefined ? String(description).trim() : null,
+        id,
+      ]
+    );
+    return res.json({ ok: true, event: updated.rows[0] || null });
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+});
+
+app.delete('/api/academic/calendar/:id', async (req, res) => {
+  await ensureWave2Ready();
+  const id = parseInt(req.params.id, 10);
+  const { requester_email } = req.body || {};
+  try {
+    const u = await pool.query(
+      'SELECT role FROM public.users WHERE LOWER(email) = $1',
+      [String(requester_email || '').trim().toLowerCase()]
+    );
+    if (!u.rows.length || u.rows[0].role !== 'hod_admin') {
+      return res.status(403).json({ message: 'Only the HoD can delete calendar milestones.' });
+    }
+    await pool.query('DELETE FROM public.academic_calendar WHERE event_id = $1', [id]);
+    return res.json({ ok: true });
+  } catch (err) {
+    return res.status(500).json({ message: err.message });
+  }
+});
+// ==================== END UNIVERSAL EDIT & DELETE ROUTES ====================
 const activeHttpServer = app.listen(PORT, (err) => {
   if (err) {
     console.error('Failed to start server:', err.message);
